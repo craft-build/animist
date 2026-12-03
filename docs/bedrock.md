@@ -10,8 +10,8 @@ animist = { version = "0.1", features = ["bedrock"] }
 
 This provider uses AWS's credential provider chain and SigV4 signer, `reqwest`
 for HTTP, and Animist's protocol adapters. Native Anthropic/OpenAI surfaces use
-SSE; Converse uses a bounded, CRC-checked AWS EventStream decoder. It does not
-wrap `InvokeModel`.
+SSE; Converse uses a bounded, CRC-checked AWS EventStream decoder. Chat does not
+wrap `InvokeModel`; embeddings call its runtime HTTP route directly.
 
 ## Construction
 
@@ -204,6 +204,70 @@ Stream errors are never retried.
 `Protocol::Converse`, `ProtocolError::Bedrock`, and the new configuration/error
 fields are breaking additions for exhaustive matches and direct struct literals.
 
+## Embeddings
+
+`Bedrock` also implements `EmbeddingProviderImpl`, so one instance can back both
+handles:
+
+```rust
+use std::sync::Arc;
+use animist::provider::{
+    EmbeddingProvider, Provider, ProviderImpl,
+    bedrock::{Bedrock, BedrockConfig, CohereInputType, EmbeddingProtocol},
+};
+
+async fn make_handles() -> animist::provider::Result<(Provider, EmbeddingProvider)> {
+    let config = BedrockConfig::builder()
+        .region("us-east-1")
+        .embedding_protocol(EmbeddingProtocol::Cohere {
+            input_type: CohereInputType::SearchDocument,
+        })
+        .build();
+    let concrete = Arc::new(Bedrock::new(config).await?);
+    let chat: Arc<dyn ProviderImpl + Send + Sync> = Arc::clone(&concrete);
+    Ok((Provider::from_arc(chat), EmbeddingProvider::from_arc(concrete)))
+}
+```
+
+Set `EmbeddingModel::provider` to `"amazon-bedrock"`, the `name()` of either
+handle, and `EmbeddingModel::id` to the model ID or inference profile ID.
+Embedding models do not speak Converse or the OpenAI compatibility surfaces;
+they use the runtime `POST /model/{id}/invoke` route with a model-family body.
+The family is explicit configuration, never inferred from the model ID:
+
+| `embedding_protocol` | Request body | Shared adapter |
+| --- | --- | --- |
+| `EmbeddingProtocol::Titan` (default) | `{"inputText": ..., "dimensions"?: ...}` | `protocol::bedrock::embeddings::Titan` |
+| `EmbeddingProtocol::Cohere { input_type }` | `{"texts": [...], "input_type": ..., "output_dimension"?: ...}` | `protocol::bedrock::embeddings::Cohere` |
+
+Titan accepts one text per invocation, so the provider sends one signed request
+per input, sequentially, and merges the vectors in input order; each request
+resolves credentials, signs, and retries independently. Cohere accepts the whole
+batch in one request and requires `input_type` (`search_document`,
+`search_query`, `classification`, or `clustering`), which prefixes task-specific
+tokens; embed corpora and queries with matching types. Construct two `Bedrock`
+instances to use both families.
+
+`EmbeddingRequest::dimensions` is sent as Titan `dimensions` (Text Embeddings V2:
+256, 512, or 1024) or Cohere `output_dimension` (Embed v4: 256, 512, 1024, or
+1536). Models that do not document the field, such as Titan G1 and Cohere Embed
+v3, answer with Bedrock's own validation error, returned unchanged.
+`EmbeddingModel::expected_dimensions` pins the width without sending it, and a
+conflict with `dimensions` fails before signing. Titan `normalize` stays at its
+server default.
+
+`EmbeddingResponse::model` echoes the requested model ID. Vectors must be finite,
+match the expected or requested width, and, across a Titan fan-out, share one
+width. Usage comes from Titan's `inputTextTokenCount`, summed over the batch;
+Cohere bodies omit token counts, so usage is reported only when Bedrock returns
+the `x-amzn-bedrock-input-token-count` header. Protocol validation failures are
+`BedrockProtocolError` → `ProtocolError::Bedrock` → `ProviderError::Protocol`;
+an empty batch, an invalid model ID for the route, and inconsistent fan-out widths
+are `BedrockError` → `ProviderError::Bedrock`. HTTP failures, retries, and
+cancellation follow the runtime policy below. Adding `embedding_protocol`,
+`EmbeddingProtocol`, `CohereInputType`, and the error variants is a breaking
+change for exhaustive matches and direct struct literals.
+
 ## Failures, retries, and cancellation
 
 Only HTTP 429 and 503 responses are retried, before stream assembly begins.
@@ -253,15 +317,20 @@ cargo clippy --all-features --all-targets
 ```
 
 Mock tests use fake credentials and loopback endpoints, including verification
-of signatures against the bytes actually received. They do not validate live
-AWS account permissions or model/API availability. Live inference requires a
-separate explicitly configured smoke test.
+of signatures against the bytes actually received, and cover embedding routing,
+fan-out, and usage. They do not validate live AWS account permissions or
+model/API availability. Live inference requires a separate explicitly configured
+smoke test.
 
 ## References
 
 - https://docs.aws.amazon.com/bedrock/latest/userguide/inference-messages-api.html
 - https://docs.aws.amazon.com/bedrock/latest/userguide/inference-chat-completions.html
 - https://docs.aws.amazon.com/bedrock/latest/userguide/inference-responses-api.html
+- https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-titan-embed-text.html
+- https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v3.html
+- https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-embed-v4.html
+- https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html
 - https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html
 - https://smithy.io/2.0/aws/amazon-eventstream.html
 - https://docs.rs/aws-config/

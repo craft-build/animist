@@ -18,14 +18,18 @@ use tokio::sync::RwLock;
 
 use super::error;
 use crate::protocol::{
-    Protocol as ProtocolAdapter, ProtocolInput,
+    EmbeddingProtocol as EmbeddingProtocolAdapter, Protocol as ProtocolAdapter, ProtocolInput,
     anthropic::{AnthropicOptions, Messages},
-    bedrock::converse::{Converse, ConverseOptions},
+    bedrock::{
+        converse::{Converse, ConverseOptions},
+        embeddings::{Cohere, CohereInputType, Titan},
+    },
     openai::{ChatCompletions, OpenAiOptions, Responses},
 };
 use crate::provider::http::ERROR_BODY_LIMIT;
 use crate::provider::thinking::{anthropic_thinking, openai_reasoning_effort};
 use crate::provider::{
+    EmbeddingModel, EmbeddingProviderImpl, EmbeddingRequest, EmbeddingResponse, EmbeddingUsage,
     Message, Model, ModelInfo, ProviderEvent, ProviderImpl, RequestOptions, Result, StreamResponse,
     ThinkingConfig, Tool, error as provider_error,
 };
@@ -46,6 +50,17 @@ pub enum Protocol {
     Responses,
     /// Bedrock's portable Converse surface with AWS `EventStream` framing.
     Converse,
+}
+
+/// Model family dialect used for Bedrock `InvokeModel` embedding requests.
+#[derive(crate::Enum!, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmbeddingProtocol {
+    /// Amazon Titan text embeddings; one signed request per input.
+    #[default]
+    Titan,
+    /// Cohere Embed; batched texts with the input type AWS requires.
+    Cohere { input_type: CohereInputType },
 }
 
 /// Source used to discover Bedrock model IDs.
@@ -78,6 +93,9 @@ pub struct BedrockConfig {
     /// Wire protocol for chat requests.
     #[builder(default)]
     pub protocol: Protocol,
+    /// Model family dialect for embedding requests.
+    #[builder(default)]
+    pub embedding_protocol: EmbeddingProtocol,
     /// Output cap when neither request nor catalog sets one.
     #[builder(default = 8192_u32)]
     pub max_output_tokens: u32,
@@ -231,6 +249,24 @@ impl Bedrock {
             .await
     }
 
+    async fn invoke(&self, model_id: &str, body: Value) -> Result<reqwest::Response> {
+        let body = Bytes::from(serde_json::to_vec(&body).context(error::EncodeRequestSnafu)?);
+        let mut url = self.endpoint.clone();
+        url.path_segments_mut()
+            .expect("validated endpoint is an HTTP origin")
+            .push("model")
+            .push(model_id)
+            .push("invoke");
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(url.as_str())
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(body)
+            .context(error::RequestSnafu)?;
+        self.send_signed(request).await
+    }
+
     pub(super) async fn send_signed(
         &self,
         request: http::Request<Bytes>,
@@ -357,16 +393,16 @@ impl ProviderImpl for Bedrock {
         mut options: RequestOptions,
     ) -> Result<StreamResponse> {
         ensure!(
-            model.provider.name() == self.name(),
+            model.provider.name() == ProviderImpl::name(self),
             provider_error::ModelProviderMismatchSnafu {
-                expected: self.name(),
+                expected: ProviderImpl::name(self),
                 actual: model.provider.name(),
             }
         );
         ensure!(
             !options.fast && model.overrides.fast != Some(true),
             provider_error::FastModeUnsupportedSnafu {
-                provider: self.name()
+                provider: ProviderImpl::name(self)
             }
         );
         let max_tokens = options
@@ -496,6 +532,82 @@ impl ProviderImpl for Bedrock {
                 .context(error::CredentialsSnafu)?;
         }
         Ok(())
+    }
+}
+
+#[async_trait]
+impl EmbeddingProviderImpl for Bedrock {
+    fn name(&self) -> &'static str {
+        "amazon-bedrock"
+    }
+
+    async fn embed(
+        &self,
+        model: &EmbeddingModel,
+        request: &EmbeddingRequest,
+    ) -> Result<EmbeddingResponse> {
+        ensure!(
+            model.provider == EmbeddingProviderImpl::name(self),
+            provider_error::ModelProviderMismatchSnafu {
+                expected: EmbeddingProviderImpl::name(self),
+                actual: &model.provider,
+            }
+        );
+        ensure!(
+            !matches!(model.id.as_str(), "" | "." | ".."),
+            error::InvalidInvokeModelIdSnafu { id: &model.id }
+        );
+        ensure!(!request.input.is_empty(), error::EmptyEmbeddingInputSnafu);
+        match &self.config.embedding_protocol {
+            EmbeddingProtocol::Titan => {
+                let mut embeddings = Vec::with_capacity(request.input.len());
+                let mut input_tokens = 0;
+                for text in &request.input {
+                    let single = EmbeddingRequest::builder()
+                        .input(vec![text.clone()])
+                        .maybe_dimensions(request.dimensions)
+                        .build();
+                    let response = self
+                        .invoke(&model.id, Titan.request(model, &single)?)
+                        .await?;
+                    let assembled = Titan.assemble(response, model, &single).await?;
+                    input_tokens += assembled.usage.map_or(0, |usage| usage.input_tokens);
+                    embeddings.extend(assembled.embeddings);
+                }
+                if let Some(first) = embeddings.first() {
+                    for (index, vector) in embeddings.iter().enumerate().skip(1) {
+                        ensure!(
+                            vector.len() == first.len(),
+                            error::InconsistentEmbeddingDimensionsSnafu {
+                                index,
+                                expected: first.len(),
+                                actual: vector.len(),
+                            }
+                        );
+                    }
+                }
+                Ok(EmbeddingResponse::builder()
+                    .model(model.id.clone())
+                    .embeddings(embeddings)
+                    .usage(EmbeddingUsage::builder().input_tokens(input_tokens).build())
+                    .build())
+            }
+            EmbeddingProtocol::Cohere { input_type } => {
+                let protocol = Cohere::builder().input_type(input_type.clone()).build();
+                let response = self
+                    .invoke(&model.id, protocol.request(model, request)?)
+                    .await?;
+                Ok(protocol.assemble(response, model, request).await?)
+            }
+        }
+    }
+
+    async fn refresh_auth(&self) -> Result<()> {
+        ProviderImpl::refresh_auth(self).await
+    }
+
+    async fn reload_auth(&self) -> Result<()> {
+        ProviderImpl::reload_auth(self).await
     }
 }
 

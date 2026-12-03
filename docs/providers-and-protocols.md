@@ -7,7 +7,8 @@ supports Chat Completions and Responses; Anthropic's provider supports Messages.
 Synthetic, Z.AI Coding Plan, Ollama, llama.cpp, and oMLX reuse the OpenAI Chat
 Completions adapter.
 The optional Amazon Bedrock provider composes the native Anthropic/OpenAI
-adapters and Bedrock Converse with AWS credential resolution and SigV4 signing.
+adapters and Bedrock Converse with AWS credential resolution and SigV4 signing,
+and serves Titan and Cohere embeddings through the `InvokeModel` route.
 It optionally discovers foundation models and paginated inference profiles
 through signed control-plane GET requests.
 See [OpenAI usage](openai.md), [Anthropic usage](anthropic.md),
@@ -49,13 +50,17 @@ request schema or lifecycle.
 
 `provider::EmbeddingProvider` is a separate clonable handle for batched text
 embeddings. Its models, requests, responses, and usage do not depend on chat
-messages or thinking settings. Synthetic, llama.cpp, Ollama, and oMLX implement
-both interfaces; applications can construct both handles from the same concrete
-provider `Arc`.
+messages or thinking settings. Synthetic, llama.cpp, Ollama, oMLX, and Amazon
+Bedrock implement both interfaces; applications can construct both handles from
+the same concrete provider `Arc`.
 
 `protocol::EmbeddingProtocol` translates embedding requests and assembles
 non-streaming results. `protocol::openai::Embeddings` implements this contract
 using private Serde wire types and validates vector indices and dimensions.
+With the `bedrock` feature, `protocol::bedrock::embeddings::{Titan, Cohere}`
+implement it for the `InvokeModel` bodies of those model families; the provider
+selects the family from explicit configuration, never from model IDs, and fans
+a batch out into one signed Titan request per input.
 Models can pin an optional expected output width independently of requesting
 server-side resizing. Unknown widths are not inferred from model names.
 The existing `Protocol` contract remains dedicated to conversational generation.

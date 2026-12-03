@@ -60,7 +60,7 @@ pub enum EventStreamError {
     },
 }
 
-/// Converse translation, stream sequencing, and upstream API failures.
+/// Converse and embedding translation, stream sequencing, and upstream API failures.
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(super)))]
 pub enum BedrockProtocolError {
@@ -172,6 +172,47 @@ pub enum BedrockProtocolError {
         kind: String,
         headers: std::collections::BTreeMap<String, Option<String>>,
         body: Vec<u8>,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Embedding input batch must not be empty"))]
+    EmptyEmbeddingInput { backtrace: snafu::Backtrace },
+    #[snafu(display("Titan embeds exactly one input per request, got {count}"))]
+    UnsupportedEmbeddingBatch {
+        count: usize,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display(
+        "Requested embedding dimensions {requested} conflict with expected width {expected}"
+    ))]
+    EmbeddingDimensionConflict {
+        expected: u32,
+        requested: u32,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Failed to serialize embeddings request: {source}"))]
+    EncodeEmbeddings { source: serde_json::Error },
+    #[snafu(display("Failed to read embeddings response: {source}"))]
+    ReadEmbeddings { source: crate::protocol::BodyError },
+    #[snafu(display("Invalid embeddings response: {source}"))]
+    DecodeEmbeddings { source: serde_json::Error },
+    #[snafu(display("Embeddings response holds {actual} vectors for {expected} inputs"))]
+    EmbeddingCount {
+        expected: usize,
+        actual: usize,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display(
+        "Embedding {index} has {actual} dimensions, expected {expected} positive dimensions"
+    ))]
+    EmbeddingDimensions {
+        index: usize,
+        expected: usize,
+        actual: usize,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Embedding {index} contains non-finite values"))]
+    NonFiniteEmbedding {
+        index: usize,
         backtrace: snafu::Backtrace,
     },
 }

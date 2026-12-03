@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 
 use std::{
     collections::BTreeMap,
+    num::NonZeroU32,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -18,14 +19,18 @@ use std::{
 use animist::{
     catalog::Catalog,
     history::{ContentBlock, Message, MessageKind, Role},
-    protocol::{ProtocolError, anthropic::AnthropicProtocolError, openai::OpenAIProtocolError},
+    protocol::{
+        ProtocolError, anthropic::AnthropicProtocolError, bedrock::BedrockProtocolError,
+        openai::OpenAIProtocolError,
+    },
     provider::{
-        Effort, Model, ModelInfo, Provider, ProviderError, ProviderEvent, ProviderImpl,
-        RequestOptions, StopReason, ThinkingConfig, ThinkingSupport,
+        Effort, EmbeddingModel, EmbeddingProvider, EmbeddingRequest, Model, ModelInfo, Provider,
+        ProviderError, ProviderEvent, ProviderImpl, RequestOptions, StopReason, ThinkingConfig,
+        ThinkingSupport,
         bedrock::{
-            Bedrock, BedrockConfig, BedrockError, Credentials, CredentialsError, CredentialsFuture,
-            ListingMode, Protocol, ProvideCredentials, Region, SdkConfig,
-            SharedCredentialsProvider,
+            Bedrock, BedrockConfig, BedrockError, CohereInputType, Credentials, CredentialsError,
+            CredentialsFuture, EmbeddingProtocol, ListingMode, Protocol, ProvideCredentials,
+            Region, SdkConfig, SharedCredentialsProvider,
         },
     },
 };
@@ -274,6 +279,21 @@ fn config_defaults_round_trip_and_sdk_types_are_public() {
     assert_eq!(defaults, BedrockConfig::builder().build());
     assert_eq!(defaults, BedrockConfig::default());
     assert_eq!(defaults.protocol, Protocol::AnthropicMessages);
+    assert_eq!(defaults.embedding_protocol, EmbeddingProtocol::Titan);
+    let cohere = BedrockConfig::builder()
+        .embedding_protocol(EmbeddingProtocol::Cohere {
+            input_type: CohereInputType::SearchDocument,
+        })
+        .build();
+    let value = serde_json::to_value(&cohere).unwrap();
+    assert_eq!(
+        value["embedding_protocol"],
+        json!({"cohere": {"input_type": "search_document"}})
+    );
+    assert_eq!(
+        serde_json::from_value::<BedrockConfig>(value).unwrap(),
+        cohere
+    );
     for (protocol, wire) in [
         (Protocol::AnthropicMessages, "anthropic_messages"),
         (Protocol::ChatCompletions, "chat_completions"),
@@ -1580,4 +1600,318 @@ async fn compatibility_surfaces_carry_status_and_raw_tool_arguments() {
         }
         task.await.unwrap();
     }
+}
+
+fn embedding_model(id: &str, provider: &str) -> EmbeddingModel {
+    EmbeddingModel::builder().id(id).provider(provider).build()
+}
+
+fn embedding_request(input: &[&str]) -> EmbeddingRequest {
+    EmbeddingRequest::builder()
+        .input(
+            input
+                .iter()
+                .map(|text| (*text).to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .build()
+}
+
+#[tokio::test]
+async fn titan_embeddings_fan_out_one_signed_invoke_per_input_and_merge_usage() {
+    let (url, task) = server(vec![
+        Reply::builder()
+            .status(200_u16)
+            .body(
+                br#"{"embedding":[1.0,2.0],"inputTextTokenCount":7,"embeddingsByType":{"float":[1.0,2.0]}}"#
+                    .to_vec(),
+            )
+            .build(),
+        Reply::builder()
+            .status(200_u16)
+            .body(br#"{"embedding":[3.0,4.0],"inputTextTokenCount":11}"#.to_vec())
+            .build(),
+    ])
+    .await;
+    let concrete = Arc::new(
+        Bedrock::from_sdk_config(
+            BedrockConfig::builder()
+                .endpoint_url(url)
+                .region("us-west-2")
+                .build(),
+            &static_sdk(),
+        )
+        .unwrap(),
+    );
+    let cloned = Arc::clone(&concrete);
+    let embeddings = EmbeddingProvider::from_arc(cloned);
+    let shared: Arc<dyn ProviderImpl + Send + Sync> = concrete;
+    let chat = Provider::from_arc(shared);
+    assert_eq!(embeddings.name(), "amazon-bedrock");
+    assert_eq!(chat.name(), "amazon-bedrock");
+    let model = EmbeddingModel::builder()
+        .id("amazon.titan-embed-text-v2:0")
+        .provider("amazon-bedrock")
+        .expected_dimensions(NonZeroU32::new(2).unwrap())
+        .build();
+    let request = EmbeddingRequest::builder()
+        .input(vec!["first".into(), "second".into()])
+        .dimensions(NonZeroU32::new(2).unwrap())
+        .build();
+    let response = embeddings.embed(&model, &request).await.unwrap();
+    assert_eq!(response.model, "amazon.titan-embed-text-v2:0");
+    assert_eq!(response.embeddings, [vec![1.0, 2.0], vec![3.0, 4.0]]);
+    let usage = response.usage.unwrap();
+    assert_eq!(usage.input_tokens, 18);
+    assert_eq!(usage.total_tokens, None);
+    let requests = task.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for (request, text) in requests.iter().zip(["first", "second"]) {
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/model/amazon.titan-embed-text-v2:0/invoke");
+        assert_eq!(request.headers["accept"], "application/json");
+        assert_eq!(request.headers["content-type"], "application/json");
+        assert!(!request.headers.contains_key("anthropic-version"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap(),
+            json!({"inputText": text, "dimensions": 2})
+        );
+        verify_wire_signature(request, "us-west-2");
+    }
+}
+
+#[tokio::test]
+async fn cohere_embeddings_batch_texts_with_the_input_type_and_read_header_usage() {
+    let body = r#"{"embeddings":[[1.0,2.0],[3.0,4.0]],"id":"cohere-id","response_type":"embeddings_floats","texts":["first","second"]}"#;
+    for (id, path) in [
+        (
+            "cohere.embed-english-v3",
+            "/model/cohere.embed-english-v3/invoke",
+        ),
+        (
+            "arn:aws:bedrock:us-east-1:123456789012:inference-profile/global.cohere.embed-english-v3",
+            "/model/arn:aws:bedrock:us-east-1:123456789012:inference-profile%2Fglobal.cohere.embed-english-v3/invoke",
+        ),
+    ] {
+        let (url, task) = server(vec![
+            Reply::builder()
+                .status(200_u16)
+                .body(body.as_bytes().to_vec())
+                .headers(vec![(
+                    "x-amzn-bedrock-input-token-count".into(),
+                    "5".into(),
+                )])
+                .build(),
+        ])
+        .await;
+        let provider = EmbeddingProvider::new(
+            Bedrock::from_sdk_config(
+                BedrockConfig::builder()
+                    .endpoint_url(url)
+                    .embedding_protocol(EmbeddingProtocol::Cohere {
+                        input_type: CohereInputType::SearchDocument,
+                    })
+                    .build(),
+                &static_sdk(),
+            )
+            .unwrap(),
+        );
+        let response = provider
+            .embed(
+                &embedding_model(id, "amazon-bedrock"),
+                &embedding_request(&["first", "second"]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.model, id);
+        assert_eq!(response.embeddings, [vec![1.0, 2.0], vec![3.0, 4.0]]);
+        let usage = response.usage.unwrap();
+        assert_eq!(usage.input_tokens, 5);
+        assert_eq!(usage.total_tokens, None);
+        let requests = task.await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.path, path);
+        assert_eq!(request.headers["accept"], "application/json");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request.body).unwrap(),
+            json!({"texts": ["first", "second"], "input_type": "search_document"})
+        );
+        verify_wire_signature(request, "us-east-1");
+    }
+}
+
+#[tokio::test]
+async fn embedding_policy_failures_precede_credentials_and_transport() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let provider = EmbeddingProvider::new(
+        Bedrock::from_sdk_config(
+            BedrockConfig::builder()
+                .endpoint_url("http://127.0.0.1:1")
+                .build(),
+            &sdk(Rotating {
+                calls: Arc::clone(&calls),
+            }),
+        )
+        .unwrap(),
+    );
+    let error = provider
+        .embed(
+            &embedding_model("amazon.titan-embed-text-v2:0", "ollama"),
+            &embedding_request(&["one"]),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ProviderError::ModelProviderMismatch { expected, actual, .. }
+            if expected == "amazon-bedrock" && actual == "ollama"
+    ));
+    let error = provider
+        .embed(
+            &embedding_model("..", "amazon-bedrock"),
+            &embedding_request(&["one"]),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ProviderError::Bedrock {
+            source: BedrockError::InvalidInvokeModelId { id, .. }
+        } if id == ".."
+    ));
+    let model = EmbeddingModel::builder()
+        .id("amazon.titan-embed-text-v2:0")
+        .provider("amazon-bedrock")
+        .expected_dimensions(NonZeroU32::new(3).unwrap())
+        .build();
+    let request = EmbeddingRequest::builder()
+        .input(vec!["one".into()])
+        .dimensions(NonZeroU32::new(4).unwrap())
+        .build();
+    let error = provider.embed(&model, &request).await.unwrap_err();
+    assert!(matches!(
+        error,
+        ProviderError::Protocol {
+            source: ProtocolError::Bedrock {
+                source: BedrockProtocolError::EmbeddingDimensionConflict {
+                    expected: 3,
+                    requested: 4,
+                    ..
+                }
+            }
+        }
+    ));
+    for embedding_protocol in [
+        EmbeddingProtocol::Titan,
+        EmbeddingProtocol::Cohere {
+            input_type: CohereInputType::SearchDocument,
+        },
+    ] {
+        let provider = EmbeddingProvider::new(
+            Bedrock::from_sdk_config(
+                BedrockConfig::builder()
+                    .endpoint_url("http://127.0.0.1:1")
+                    .embedding_protocol(embedding_protocol)
+                    .build(),
+                &sdk(Rotating {
+                    calls: Arc::clone(&calls),
+                }),
+            )
+            .unwrap(),
+        );
+        let error = provider
+            .embed(
+                &embedding_model("amazon.titan-embed-text-v2:0", "amazon-bedrock"),
+                &embedding_request(&[]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            ProviderError::Bedrock {
+                source: BedrockError::EmptyEmbeddingInput { .. }
+            }
+        ));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn titan_fan_out_rejects_inconsistent_widths_across_responses() {
+    let (url, task) = server(vec![
+        Reply::builder()
+            .status(200_u16)
+            .body(br#"{"embedding":[1.0,2.0],"inputTextTokenCount":1}"#.to_vec())
+            .build(),
+        Reply::builder()
+            .status(200_u16)
+            .body(br#"{"embedding":[1.0,2.0,3.0],"inputTextTokenCount":1}"#.to_vec())
+            .build(),
+    ])
+    .await;
+    let provider = EmbeddingProvider::new(
+        Bedrock::from_sdk_config(
+            BedrockConfig::builder().endpoint_url(url).build(),
+            &static_sdk(),
+        )
+        .unwrap(),
+    );
+    let error = provider
+        .embed(
+            &embedding_model("amazon.titan-embed-text-v2:0", "amazon-bedrock"),
+            &embedding_request(&["one", "two"]),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ProviderError::Bedrock {
+            source: BedrockError::InconsistentEmbeddingDimensions {
+                index: 1,
+                expected: 2,
+                actual: 3,
+                ..
+            }
+        }
+    ));
+    assert_eq!(task.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn embedding_http_errors_keep_status_type_and_raw_body() {
+    let (url, task) = server(vec![
+        Reply::builder()
+            .status(400_u16)
+            .body(br#"{"message":"inputText is required"}"#.to_vec())
+            .headers(vec![(
+                "x-amzn-errortype".into(),
+                "ValidationException".into(),
+            )])
+            .build(),
+    ])
+    .await;
+    let provider = EmbeddingProvider::new(
+        Bedrock::from_sdk_config(
+            BedrockConfig::builder().endpoint_url(url).build(),
+            &static_sdk(),
+        )
+        .unwrap(),
+    );
+    let error = provider
+        .embed(
+            &embedding_model("amazon.titan-embed-text-v2:0", "amazon-bedrock"),
+            &embedding_request(&["one"]),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), Some(400));
+    assert!(matches!(
+        error,
+        ProviderError::Bedrock {
+            source: BedrockError::Http { status: 400, error_type, body, .. }
+        } if error_type.as_deref() == Some("ValidationException")
+            && body == br#"{"message":"inputText is required"}"#
+    ));
+    task.await.unwrap();
 }

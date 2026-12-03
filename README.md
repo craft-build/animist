@@ -21,7 +21,8 @@ tools and policy through typed implementations and ordered agent layers.
   plus an assembled response, token usage, and stop reason.
 - **Provider-independent application code** through a clonable `Provider` handle.
 - **Text embeddings** through a separate `EmbeddingProvider` handle, with Synthetic,
-  llama.cpp, Ollama, and oMLX support, batched inputs, and validated vector dimensions.
+  llama.cpp, Ollama, oMLX, and Amazon Bedrock support, batched inputs, and validated
+  vector dimensions.
 - **Typed decisions** through `DeciderProvider`, with llama.cpp System One support
   for choice, score, and yes/no probability questions.
 - **Reusable protocol adapters** for OpenAI Responses, OpenAI Chat Completions,
@@ -41,10 +42,9 @@ tools and policy through typed implementations and ordered agent layers.
 | Anthropic | Messages | [Anthropic](docs/anthropic.md) |
 | Synthetic | OpenAI Chat Completions, Embeddings | [Synthetic](docs/synthetic.md) |
 | Z.AI Coding Plan | OpenAI Chat Completions | [Z.AI Coding Plan](docs/zai-coding-plan.md) |
-| Amazon Bedrock | Native Anthropic/OpenAI adapters; requires `bedrock` | [Amazon Bedrock](docs/bedrock.md) |
+| Amazon Bedrock | Native Anthropic/OpenAI adapters, Converse, Titan/Cohere embeddings; requires `bedrock` | [Amazon Bedrock](docs/bedrock.md) |
 
 Provider support does not imply identical capabilities across models or endpoints.
-Bedrock does not currently implement Converse.
 
 ## Getting started
 

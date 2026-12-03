@@ -32,6 +32,13 @@ pub enum BedrockError {
         id: String,
         backtrace: snafu::Backtrace,
     },
+    #[snafu(display("Invalid InvokeModel model ID {id:?}"))]
+    InvalidInvokeModelId {
+        id: String,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Embedding input batch must not be empty"))]
+    EmptyEmbeddingInput { backtrace: snafu::Backtrace },
     #[snafu(display("Failed to create Bedrock HTTP client: {source}"))]
     Client { source: reqwest::Error },
     #[snafu(display("Failed to serialize Bedrock request: {source}"))]
@@ -92,6 +99,15 @@ pub enum BedrockError {
         error_type: Option<String>,
         body_prefix: Vec<u8>,
         limit: usize,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display(
+        "Embedding {index} has {actual} dimensions, expected {expected} like earlier inputs"
+    ))]
+    InconsistentEmbeddingDimensions {
+        index: usize,
+        expected: usize,
+        actual: usize,
         backtrace: snafu::Backtrace,
     },
 }

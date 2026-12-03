@@ -4,6 +4,7 @@ mod error;
 mod listing;
 mod provider;
 
+pub use crate::protocol::bedrock::CohereInputType;
 pub use aws_credential_types::{
     Credentials,
     provider::{
@@ -16,4 +17,4 @@ pub use aws_sigv4::{
 };
 pub use aws_types::{SdkConfig, region::Region};
 pub use error::BedrockError;
-pub use provider::{Bedrock, BedrockConfig, ListingMode, Protocol};
+pub use provider::{Bedrock, BedrockConfig, EmbeddingProtocol, ListingMode, Protocol};
