@@ -30,4 +30,9 @@ pub enum ProtocolError {
     Sse { source: super::SseError },
     #[snafu(transparent)]
     Body { source: super::BodyError },
+    #[cfg(feature = "tract")]
+    #[snafu(transparent)]
+    Tract {
+        source: super::tract::TractProtocolError,
+    },
 }

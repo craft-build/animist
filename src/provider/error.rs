@@ -13,6 +13,9 @@ pub enum ProviderError {
     Bedrock {
         source: super::bedrock::BedrockError,
     },
+    #[cfg(feature = "tract")]
+    #[snafu(transparent)]
+    Tract { source: super::tract::TractError },
     #[snafu(display("Provider transport failed: {source}"))]
     Transport { source: reqwest::Error },
     #[snafu(display(

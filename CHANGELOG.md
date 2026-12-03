@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- *(provider)* add Amazon Bedrock embeddings through `EmbeddingProvider` with explicit Titan and Cohere `InvokeModel` adapters
-- [**breaking**] add `BedrockConfig::embedding_protocol`, `EmbeddingProtocol`, `CohereInputType`, and embedding `BedrockError`/`BedrockProtocolError` variants
-
 ## [0.8.3](https://github.com/craft-build/animist/compare/v0.8.2...v0.8.3) - 2026-11-18
 
 ### Fixed

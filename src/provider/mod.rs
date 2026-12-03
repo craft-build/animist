@@ -20,6 +20,8 @@ pub mod openai;
 pub mod synthetic;
 mod thinking;
 mod tools;
+#[cfg(feature = "tract")]
+pub mod tract;
 mod types;
 pub mod zai_coding_plan;
 use crate::history::Message;

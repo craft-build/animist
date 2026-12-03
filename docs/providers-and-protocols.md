@@ -11,12 +11,17 @@ adapters and Bedrock Converse with AWS credential resolution and SigV4 signing,
 and serves Titan and Cohere embeddings through the `InvokeModel` route.
 It optionally discovers foundation models and paginated inference profiles
 through signed control-plane GET requests.
+With the `tract` feature, `provider::tract::Tract` runs ONNX text encoders
+in-process through `protocol::tract::embeddings::Embeddings`, with no server
+or transport at all.
 See [OpenAI usage](openai.md), [Anthropic usage](anthropic.md),
 [Synthetic usage](synthetic.md), and [Z.AI Coding Plan usage](zai-coding-plan.md).
 See [Amazon Bedrock usage](bedrock.md) for AWS routing and authentication.
 See [Ollama usage](ollama.md) for local inference and compatibility policy.
 See [llama.cpp usage](llama-cpp.md) for single-model and router deployments.
 See [oMLX usage](omlx.md) for local inference and explicit thinking control.
+See [tract usage](tract.md) for in-process embeddings, runtime selection, and
+model artifacts.
 Other adapters below remain future work.
 The public `protocol::Protocol` async trait defines the shared adapter contract.
 
@@ -63,6 +68,13 @@ selects the family from explicit configuration, never from model IDs, and fans
 a batch out into one signed Titan request per input.
 Models can pin an optional expected output width independently of requesting
 server-side resizing. Unknown widths are not inferred from model names.
+With the `tract` feature, `protocol::tract::embeddings::Embeddings` implements
+the same contract for in-process ONNX encoders: its request type is a tokenized,
+padded `Batch` and its response type is the `EncoderOutput` hidden states, so
+tokenization and pooling follow the provider/protocol split without HTTP. The
+provider derives tensor shapes from the compiled ONNX facts, while pooling and
+normalization are explicit model-entry policy; `request.dimensions` is rejected
+because no server can resize, and usage counts non-padding tokens.
 The existing `Protocol` contract remains dedicated to conversational generation.
 Protocol errors retain the existing concrete-to-protocol-to-provider layering.
 
@@ -154,6 +166,18 @@ longer than 300 seconds without bytes fails as a transport timeout instead of
 hanging forever. Dropping or cancelling a request future is unchanged. A
 client injected through `.with_client` owns all of its own timeout policy.
 [Bedrock](bedrock.md) keeps its separate client, redirect, and retry policy.
+
+### Native runtimes
+
+In-process runtimes such as tract block the calling thread for the duration of
+a forward pass and, on GPU backends, keep device streams thread-local. The
+sanctioned threading model is one provider-owned worker thread that owns the
+runtime and executes one job at a time; the async side submits a job and awaits
+a `flume` reply, so no `spawn_blocking`, `block_on`, or detached background
+work is involved. Dropping the request future sets a cancellation flag the
+worker honors before starting a job; an operator already in progress completes
+and its output is discarded. Blocking model loading and plan compilation run on
+the same worker. See [tract usage](tract.md) for the reference implementation.
 
 ### Compatibility and common types
 

@@ -19,6 +19,8 @@ mod replay;
 pub(crate) mod sampling;
 pub(crate) mod sse;
 pub mod system_one;
+#[cfg(feature = "tract")]
+pub mod tract;
 
 pub use body::BodyError;
 pub use decider::DeciderProtocol;
