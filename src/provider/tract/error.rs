@@ -27,11 +27,43 @@ pub enum TractError {
         model: String,
         backtrace: snafu::Backtrace,
     },
-    #[snafu(display("Model {model} requires input {input}, which is not a text encoder input"))]
+    #[snafu(display("Model {model} declares input {input}, which Animist does not feed"))]
     ModelInput {
         model: String,
         input: String,
         backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Model {model} does not declare the {input} input its readout needs"))]
+    DecisionInput {
+        model: String,
+        input: &'static str,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Model {model} has a graph shape Animist cannot feed or read"))]
+    DecisionShape {
+        model: String,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Model {model} has no floating-point logits output of rank 2 or 3"))]
+    DecisionOutput {
+        model: String,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Artifact {artifact:?} has neither model.onnx nor model.nnef.tgz"))]
+    MissingGraph {
+        artifact: PathBuf,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Failed to read readout metadata {path:?}: {source}"))]
+    LoadReadout {
+        source: std::io::Error,
+        path: PathBuf,
+    },
+    #[snafu(display("Failed to load artifact {path:?}: {source}"))]
+    LoadArtifact {
+        #[snafu(source(from(anyhow::Error, EngineError::new)))]
+        source: EngineError,
+        path: PathBuf,
     },
     #[snafu(display("Model {model} has no rank-3 floating-point output"))]
     ModelOutput {

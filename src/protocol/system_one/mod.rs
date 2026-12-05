@@ -1,7 +1,9 @@
 //! TypeSafe-compatible System One translation and response validation.
 
-mod error;
-mod types;
+pub(in crate::protocol) mod error;
+pub(in crate::protocol) mod types;
+
+use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use snafu::{OptionExt, ResultExt, ensure};
@@ -11,12 +13,33 @@ use crate::{
     provider::{DeciderModel, DecisionRequest, DecisionResponse, DecisionUsage},
 };
 
+pub(in crate::protocol) use types::Question;
+
 pub use error::SystemOneError;
-use types::{Question, Request, Response};
+#[cfg(feature = "tract")]
+pub(in crate::protocol) use types::Answer;
+use types::{Request, Response};
 
 /// System One decision protocol adapter.
 #[derive(crate::Struct!)]
 pub struct SystemOne;
+
+/// Validates the request shape every System One adapter shares and translates
+/// each question; media is validated by the wire adapter only.
+pub(in crate::protocol) fn translate(
+    request: &DecisionRequest,
+) -> std::result::Result<BTreeMap<&str, Question<'_>>, SystemOneError> {
+    ensure!(!request.questions.is_empty(), error::EmptyQuestionsSnafu);
+    ensure!(
+        !request.state.is_boolean() && !request.state.is_number(),
+        error::InvalidContentSnafu { field: "state" }
+    );
+    request
+        .questions
+        .iter()
+        .map(|(id, question)| Ok((id.as_str(), Question::translate(id, question)?)))
+        .collect()
+}
 
 #[async_trait]
 impl DeciderProtocol for SystemOne {
@@ -24,16 +47,7 @@ impl DeciderProtocol for SystemOne {
     type Response = reqwest::Response;
 
     fn request(&self, model: &DeciderModel, request: &DecisionRequest) -> Result<Self::Request> {
-        ensure!(!request.questions.is_empty(), error::EmptyQuestionsSnafu);
-        ensure!(
-            !request.state.is_boolean() && !request.state.is_number(),
-            error::InvalidContentSnafu { field: "state" }
-        );
-        let questions = request
-            .questions
-            .iter()
-            .map(|(id, question)| Ok((id.as_str(), Question::translate(id, question)?)))
-            .collect::<std::result::Result<_, SystemOneError>>()?;
+        let questions = translate(request)?;
         for (index, file) in request.files.iter().enumerate() {
             ensure!(
                 (file.starts_with("data:image/") || file.starts_with("data:audio/"))

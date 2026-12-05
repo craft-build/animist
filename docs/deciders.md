@@ -1,8 +1,10 @@
 # Decision models
 
 `provider::DeciderProvider` is a clonable handle for non-streaming typed decisions.
-The first implementation is `LlamaCpp`, using the TypeSafe-compatible System One
-protocol exposed at `/v1/systemone` by direct servers and the llama.cpp router.
+`LlamaCpp` serves them over the TypeSafe-compatible System One protocol exposed
+at `/v1/systemone` by direct servers and the llama.cpp router. Behind the
+`tract` feature, `provider::tract::Tract` serves the same questions in-process
+on exported decision models; see [tract usage](tract.md#decision-models).
 
 ## Usage
 
@@ -82,6 +84,28 @@ scores, and non-finite or out-of-range probabilities/confidence. Probability
 sums must be within 0.001 of one to allow rounding. Values are never renormalized.
 Score legends retain server descriptions, which some models serialize as text.
 
+## In-process models
+
+With the `tract` feature, `provider::tract::Tract` implements
+`DeciderProviderImpl` for three decision model families (openjev, d3, laya),
+each compiled from its reference prompt builder and read out from an exported
+graph. The question types, answer validation, and threshold ownership above are
+unchanged; the differences are in the transport and the model-specific limits:
+
+- `files` is rejected: no in-process family reads media.
+- Limits come from the artifact's sidecar: option counts, score-level counts,
+  and prompt lengths vary per family. Letter families reject prompts beyond
+  their limit; the encoder family cuts the state to the room the question
+  leaves, as its reference runtime does.
+- Null instructions and null states are accepted only by families whose
+  reference accepts them (d3 substitutes default text; openjev and laya reject
+  them as `InstructionsRequired` and `StateRequired`).
+- Usage is always reported: `input_tokens` is the sum of the prompt lengths
+  and `output_tokens` is 0.
+
+Artifact layout, per-family sidecars, and errors are described in
+[tract usage](tract.md#decision-models).
+
 ## Server and routing requirements
 
 Use a recent llama.cpp build with `/v1/systemone` and a native decision model.
@@ -116,7 +140,9 @@ and action execution. Model probabilities need not be calibrated for your data.
 `cargo test --test decider` uses local HTTP fixtures, including the documented
 mixed-question response, authentication, router IDs, malformed answers, and
 cancellation. It also exercises downstream provider and non-HTTP protocol
-implementations. No models are downloaded or live inference invoked.
+implementations. `cargo test --features tract --test tract` covers the
+in-process families on hand-encoded graphs. No models are downloaded or live
+inference invoked.
 
 - [llama.cpp System One API](https://github.com/ggml-org/llama.cpp/tree/master/tools/server#post-v1systemone-typesafe-compatible-system-one-api)
 - [TypeSafe System One API](https://docs.typesafe.ai/api)

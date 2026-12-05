@@ -9,139 +9,185 @@ validation, and ownership of thresholds stay exactly as described in
 
 ## Status
 
-Not started. Blocked on Phase 1 artifacts: there is no public encoder-native
-NNEF export of a System One decision model yet, and tract does not load GGUF.
+Implemented (2026-12-05): `protocol::tract::system_one` compiles prompts and
+reads out answers for the openjev, d3, and laya families, and
+`provider::tract::Tract` serves them through `DeciderProvider` behind the
+`tract` feature. `cargo test --features tract --test tract` runs every family
+end to end on hand-encoded ONNX fixtures; see [tract usage](tract.md).
 
-## Model landscape (verified 2026-12-03)
+Open: the external Phase 1 below. No real decision model has been exported
+yet, so byte-exact prompts and numeric parity against the reference runtimes
+are unverified; `format_id` pinning and structural tests are the interim guard.
 
-| Model | License | Shape | Fit |
-| --- | --- | --- | --- |
-| h2o-lightning-4b | Apache-2.0 | Qwen3.5 text backbone with Gated DeltaNet layers, multimodal wrapper | Primary target: wide score range, per-question independence |
-| clef-flash | Apache-2.0 | Qwen3.5 text backbone | Joint evaluation across questions; same readout |
-| OpenThai-0.8B | Apache-2.0 | Qwen3.5 text backbone | Small CPU-feasible variant |
-| open-jev-deberta-v3-large-ONNX | Apache-2.0 | DeBERTa-v3 encoder, ONNX | Encoder fallback when a causal backbone is too heavy |
-| openjev | CC-BY-NC-4.0 | Multimodal wrapper | Excluded: non-commercial license |
+## Model landscape (verified 2026-12-05)
 
-GDN support on Metal, CUDA, and CPU ships in tract 0.23.11; that is what makes
-the Qwen3.5 backbones tractable. Published throughput numbers for GDN in tract
-do not exist, so Phase 1 measures before anything is built on top.
+| Family | Backbone | Prompt structure | Readout | Calibration | Confidence |
+|---|---|---|---|---|---|
+| openjev | causal LM, text lane | one prompt per question: `{state}\n\nQuestion: {instr}\nOptions:\n[A] key: desc …\n\nAnswer with the letter of the best option only.` | vocab logits at the last row over `A…Z` (≤52/pass) | softmax at `READOUT_T`; noul = two-letter softmax → `logit(p_yes)/NOUL_T + NOUL_BIAS` → sigmoid | TypeSafe: choice `(p_max−1/K)/(1−1/K)`, score `max(0, 1−E|i−mode|/D)` |
+| d3 / d3-flash | Qwen3.5, **non-causal** attention | **one prompt per question**: system line + `State:\n…\n\nQuestion:\n…\n\nOptions:\nA: …\n\n{closing}`; null state/instructions allowed | last-row logits over 255 codes `A…Z, AA…JT` (token ids shipped in `decision_config.json`) | softmax at `temperature` (1.0) | normalized entropy `1−H/log k`; canonical legend |
+| laya | ModernBERT-large encoder, 512 ctx | one row per question: `[CLS] {type} question: {instr} [SEP] [MASK] opt0 … [SEP] {state} [SEP]`; shared head budget 192 | graph outputs one logit per `[MASK]` (encoder + type embedding + 2 head layers + scorer) | softmax at per-type T `[1.637, 1.251, 1.983]`, buckets take precedence | entropy; noul `max(p, 1−p)` |
+| kev (specified, last) | Qwen3.5/3.8 prefill + pointer head | one row per question continuing the shared state; options closed by `<|box_end|>` | last-token hidden · each `<|box_end|>` hidden (halves, scaled dot) | one T from `head.pt` | TypeSafe formulas |
+
+Deferred: h2o-lightning, clef, lev, nimble, pplx-decider, OpenThai, and the
+open-jev DeBERTa-v3 encoder (superseded by laya as the encoder family).
+
+References ported: `openjev/openjev` `helper/shim.py` (sha256
+`81a22f1b…`; `_readout_once`, `readout`, `_instr`, `_desc`, `answer_*`),
+`vllm-sr/d3-flash` `d3_format.py` + `decision_config.json` (`format_id:
+d3-code-readout-v1`) and `d3_runtime.py` (score levels, confidence), the `laya`
+package (`build_sequence`, `build_head`, `DecisionModel.forward`,
+`_decode_answers`), and `github.com/jaredpalmer/kev` for the kev phase.
 
 ## Readout protocol
 
-All targets are prompted classifiers with a fixed readout, not chat models:
+Every target is a prompted classifier with a fixed readout, not a chat model.
+Three mechanisms cover the families:
 
-- Letter logits: options or levels are labeled `A`, `B`, `C`, ...; the next-token
-  logits over those labels, after temperature-free softmax, are the per-option
-  probabilities. Only the label tokens are candidates; everything else is masked.
-- `READOUT_T`: the readout temperature constant baked into the model's prompt
-  template. It scales the logits before softmax and is model metadata, not a
-  user knob. Animist reads it from the artifact's metadata; absent metadata is
-  a configuration error, never a default.
-- `noul` sigmoid: boolean questions read a single logit through a sigmoid to
-  produce the probability of true. There is no thresholding; the caller owns it.
-- Confidence is the probability gap reported by the model family's convention
-  (top minus second for `choice`, expected-index concentration for `score`),
-  computed in `assemble` and validated to `[0, 1]`.
+- **Letter logits** (openjev, d3): options or levels are labeled; the
+  next-position logits over those labels, divided by the family temperature
+  before the softmax, are the per-option probabilities. openjev reads vocabulary
+  logits at the first reply position over `A…Z` and `a…z`, at most 52 per
+  pass; d3 reads a 255-way code readout at the last row. Temperatures are
+  artifact metadata; absent metadata is a configuration error, never a
+  default.
+- **Marker logits** (laya): the encoder scores one `[MASK]` position per
+  option; a softmax at the per-type (or per-bucket) temperature gives the
+  probabilities.
+- **Pointer readout** (kev, specified only): the head scores each option's
+  closing hidden state against the question's decision token.
 
-The wire-level shapes, IDs, probability-key validation, and the 0.001 sum
-tolerance already live in `protocol::system_one`; the in-process adapter reuses
-`DecisionQuestion`, `DecisionAnswer`, and the shared validation rather than
-duplicating them.
+`noul` questions are two-option reads: openjev calibrates the yes probability
+through a sigmoid of its logit, laya and d3 report the probability of the
+`true` option. There is no thresholding; the caller owns it. Confidence follows
+each family's convention (table above), computed in `assemble` and validated
+to `[0, 1]` by the shared `protocol::system_one` answer validation, which the
+in-process adapter reuses rather than duplicating.
+
+## Artifact contract
+
+A decision artifact is a directory:
+
+- `readout.json`: a Serde `#[serde(tag = "family", rename_all =
+  "snake_case")]` document with one variant per family (`openjev`, `d3`,
+  `laya`); unknown fields are ignored so model-repo metadata can be copied
+  verbatim. Each variant carries only checkpoint-specific data: `format_id`
+  (must equal the implemented layout version), label and marker texts (token
+  ids are resolved with the tokenizer at load and must be single tokens),
+  temperatures, limits (options, prompt tokens, state budget), and default
+  texts. Layout text and control flow live in Rust, keyed by `format_id`; the
+  id is the tripwire for drift.
+- one graph, `model.onnx` or `model.nnef.tgz` (kev will be the only
+  multi-graph family: `backbone` + `head`).
+- the `tokenizer.json` named by the configuration entry.
+
+Graph roles are read from the compiled facts at load, never declared by the
+user: `input_ids` (+`attention_mask` when present) in; letter families read
+`logits` ranked `[B,S,V]` or `[B,V]`; laya takes `marker_pos`, `marker_mask`,
+and `qtype` and outputs `logits [B,K]`.
 
 ## Phases
 
-### Phase 1 — Artifact pipeline: torch-to-nnef export and numeric validation
+### Phase 1 — Artifact pipeline: export and numeric validation (external, user-run)
 
-- Export the h2o-lightning-4b text path (projector excluded) to NNEF with
-  tract's `torch-to-nnef`, including GDN layers, RMSNorm, and the language
-  model head. Record the export command, commit, and environment in the artifact
-  directory so results are reproducible.
-- Quantize weights to ggml block formats (`Q4_K`, `Q8_0`) using tract's ggml
-  block quantization; store the quantization in the artifact, not in Animist
-  configuration, so a model entry names one file.
-- Validate numerically against llama.cpp: for a fixed prompt set, run the same
-  questions through `/v1/systemone` and through tract, and require per-option
-  probabilities within 0.02 and identical argmax for every question. Keep the
-  prompt set and both outputs as a committed fixture pair (prompts plus llama.cpp
-  outputs) so later phases do not need llama.cpp installed.
-- Measure prefill and readout latency on CPU and Metal for 128, 512, and 2048
-  prompt tokens. Publish the numbers in this document; they gate Phase 3.
+Per family, cheapest first:
 
-Exit: one reproducible NNEF artifact with a committed numeric fixture and
-latency table.
+- **laya**: export `DecisionModel.forward` to ONNX (fp32, 421M) with the
+  inputs above; parity against the `laya` package; CPU/Metal latency. The
+  first real artifact.
+- **d3**: nano/edge variants before d3-flash (9B); a torch-to-nnef `qwen3_5`
+  handler with **non-causal** attention (verify the handler can disable the
+  causal mask; else export an explicit mask input); last-row code logits.
+- **openjev**: text lane only; 16,384-token prompts; CC-BY-NC-4.0 weights are
+  a user caveat (Animist ships no weights).
+- **kev**: backbone hidden states + head graph; 0.8B first; 65,536-token state
+  limit rejected, never truncated; shared-state KV reuse is a follow-up.
 
-### Phase 2 — `protocol::tract::system_one` prompt compilation and readout
+For each, record the pinned export command, a latency table, and committed
+fixture pairs (documented example requests → prompts → answers) so byte-exact
+goldens and a 0.02 probability tolerance can be checked against the
+references.
 
-- Port llama.cpp's System One prompt builder: the state, instruction,
-  description, and per-question blocks in the exact order and whitespace the
-  model was trained with, including the letter table and `READOUT_T`. The port
-  is tested by rendering llama.cpp's documented example requests byte-for-byte
-  against a golden file.
-- `SystemOne` implements `DeciderProtocol` with `Request = CompiledPrompt`
-  (token ids plus the candidate letter token ids and the `noul` logit position)
-  and `Response = Logits`. `request` compiles; `assemble` applies the readout,
-  computes confidence, and runs the shared `system_one` validation.
-- Readout calibration comes from artifact metadata: candidate token ids for
-  letters and the sigmoid position are read from the NNEF properties or a
-  sidecar written by Phase 1. Missing metadata fails as a configuration error.
-- Tokenization uses the same `tokenizers` dependency as embeddings; the chat
-  template is not rendered with minijinja because System One prompts are fixed,
-  not conversational.
+Exit: one reproducible artifact per family with a numeric fixture and
+latency table; the structural tests here gain byte-exact goldens.
 
-Exit: protocol-level tests on committed logits fixtures that produce the same
-answers as the llama.cpp fixtures from Phase 1.
+### Phase 2 — `protocol::tract::system_one` (done)
 
-### Phase 3 — Provider: `DeciderProviderImpl` on the shared worker
+- `SystemOne::new(tokenizer, readout)` resolves label ids, validates limits,
+  and keeps per-family constants; `Readout::from_json` parses the sidecar.
+- Family modules `openjev.rs`, `d3.rs`, `laya.rs` own the layouts; shared
+  math lives in `answer.rs` (temperature softmax, confidence formulas,
+  expected score) and Python-compatible text rendering in `text.rs`.
+- `SystemOne` implements `DeciderProtocol` with `Request = CompiledPrompts`
+  (token ids, attention mask, marker positions per question) and
+  `Response = ForwardOutputs` (raw `tract::Tensor`s, one per forward pass).
+  `request` reuses the shared System One validation and rejects `files`.
 
-- `TractConfig` gains decision model entries; `DeciderModel::id` selects one the
-  same way embedding entries work today. `provider` must be `"tract"`.
-- Session management reuses the worker thread: prefill and readout are one job;
-  the KV cache lives in the `Engine`, keyed by model, and is reset per request
-  because System One requests are independent. No cross-request cache reuse.
-- Cancellation follows the embedding contract: the flag is checked before the
-  job starts, and a prefill in progress completes and is discarded.
-- Errors keep the layering: prompt and readout failures are
-  `ProtocolError::Tract(TractProtocolError::SystemOne*)`; artifact, runtime,
-  and preparation failures are `ProviderError::Tract`.
+### Phase 3 — Provider: `DeciderProviderImpl` on the shared worker (done)
+
+- `TractConfig::decision_models` maps a model ID to `{ artifact, tokenizer }`;
+  `DeciderModel::id` selects one and `provider` must be `"tract"`.
+- Loading runs on the worker: sidecar and label tokens are validated before
+  any graph loads, then every graph is compiled and cached per model id beside
+  the embedding cache.
+- One request is one worker job that runs all forward passes: batched rows
+  when the batch axis is symbolic, chunked otherwise; left-padded causal rows
+  so the last column is the readout position, right-padded encoder rows.
+  Without an `attention_mask` input, rows run one per pass so nothing is
+  padded. No KV cache, no cross-request state.
+- Cancellation, auth no-ops, and error layering follow the embedding contract.
+  Usage: `input_tokens` summed over prompts, `output_tokens` = 0.
 - `Provider::list_models` is unchanged; decision entries are explicit.
 
-Exit: `cargo test --test tract` covers choice, score, and noul end-to-end on a
-tiny committed fixture model (a single-letter readout over a lookup backbone,
-the same technique as the embedding fixture), plus cancellation and shared
-handles.
+Exit: `cargo test --features tract --test tract` covers choice, score, and
+noul end to end per family on hand-encoded fixtures, plus cancellation,
+shared handles, configuration errors before graph load, and `files`
+rejection.
 
-### Phase 4 — Encoder fallback: DeBERTa ONNX
+### Phase 4 — kev (specified, not implemented)
 
-- open-jev-deberta-v3-large-ONNX runs through the existing ONNX loading path
-  with a classifier head readout. It exists for hosts where a 4B causal model
-  is too heavy, not as a second primary path.
-- Letter readout is replaced by the head's option logits; `noul` keeps the
-  sigmoid. The protocol's `Response` is already abstract over the source of
-  logits, so only `request` differs.
-
-Exit: a second fixture family and a documented statement of which question
-types the encoder variant supports.
+- **Prompt**: one row per question: `<|fim_prefix|>` state, then
+  `<|fim_middle|>` instructions and, per option, `<|box_start|>` text
+  `<|box_end|>`, closed by `<|fim_suffix|>`. User text is sanitized so it
+  cannot produce the delimiter tokens. On the Qwen3.5/3.8 bases every question
+  is its own row (the recurrent layers ignore attention masks); position ids
+  restart after the state. The state limit is rejected, never truncated.
+- **Readout**: the pointer head scores each option's `<|box_end|>` hidden
+  state against the `<|fim_suffix|>` hidden state (split in halves, scaled dot
+  product); one softmax at the temperature shipped in `head.pt`; the TypeSafe
+  confidence formulas.
+- **Artifact**: two graphs, `backbone` (hidden states at the option and
+  decision positions) and `head`; the only multi-graph family. Shared-state KV
+  reuse across rows is a follow-up, not part of the first cut.
 
 ## Acceptance criteria
 
-- Probabilities within 0.02 of llama.cpp `/v1/systemone` on the committed prompt
-  set for h2o-lightning-4b at Q4_K and Q8_0, with identical selections.
-- Prefill latency on Metal within 3x of llama.cpp Metal for 512-token prompts,
-  measured on the same machine and recorded here.
-- `cargo test --no-default-features` unchanged; `--features tract` passes the
-  new decider tests; clippy and fmt clean under `--all-features`.
-- Public usage from integration tests references only `animist::provider::tract::*`,
-  `animist::protocol::tract::*`, and the existing decision types.
+- `cargo test --no-default-features` unchanged; `cargo test --features tract`
+  passes the new protocol and provider tests; `--features tract-metal` runs
+  the same tests on Apple targets; `cargo clippy --all-targets --all-features
+  -- -D warnings` and `cargo fmt --all --check` are clean.
+- Every family's prompt builder has a structural test whose expected token ids
+  are written independently of the builder; byte-exact goldens against the
+  reference runtimes are a Phase 1 exit recorded here.
+- Readout tests cover each confidence formula, noul extraction per family,
+  score bias, and legend handling with hand-computed expectations.
+- Provider tests cover choice/score/noul end to end, cancellation, shared
+  handles, configuration errors before graph load, and `files` rejection.
+- Public usage from integration tests references only
+  `animist::provider::tract::*`, `animist::protocol::tract::*`, and the
+  existing decision types.
 
 ## Risks
 
-- **GDN performance** in tract is unpublished; if Metal prefill is more than 3x
-  slower than llama.cpp, Phase 3 is re-scoped to CPU-only and the document says
-  so.
-- **Multimodal wrappers**: h2o-lightning's projector is out of scope; the text
-  path must be extracted cleanly at export or the readout positions shift.
-- **Artifact hosting**: Animist never downloads; artifacts need a home with
-  checksums before Phase 3 can ship. Craft can own acquisition.
-- **Readout drift**: llama.cpp's builder changes upstream; the golden-file test
-  in Phase 2 is the tripwire, and the pinned upstream commit is recorded with
-  the artifact.
+- **Byte-exactness** cannot be checked until Phase 1 runs the references;
+  structural tests plus `format_id` pinning are the interim guard.
+- **openjev shim toggles**: only the documented defaults are ported
+  (`READOUT_INSTR_STYLE` is a sidecar field because every measured serving
+  configuration uses `pyrepr`; `PERMS` > 1, `LOOP_BREAK`, the compact and
+  page-first layouts, prefix padding, and the image lane are not).
+- **d3 non-causal attention**: unverified that torch-to-nnef's Qwen3.5 handler
+  can export it; if not, the artifact carries an explicit mask input.
+- **laya budgets** shift marker positions if ported loosely; the structural
+  test exercises truncation, the option cap, and marker fit.
+- **Hand-encoded fixtures** exercise plumbing, not numerics; real-artifact
+  parity is Phase 1's exit.
+- **Memory**: d3-flash is 9B; laptop users need the nano/edge variants.

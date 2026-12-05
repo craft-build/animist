@@ -1,5 +1,7 @@
-//! In-process ONNX text embeddings on the tract runtime.
+//! In-process ONNX and NNEF inference on the tract runtime: text embeddings
+//! and System One decisions.
 
+mod decision;
 mod error;
 mod model;
 mod worker;
@@ -18,16 +20,18 @@ use snafu::{OptionExt, ensure};
 
 use crate::{
     protocol::{
-        EmbeddingProtocol,
-        tract::{Batch, EncoderOutput},
+        DeciderProtocol, EmbeddingProtocol,
+        tract::{Batch, CompiledPrompts, EncoderOutput, ForwardOutputs},
     },
     provider::{
-        EmbeddingModel, EmbeddingProviderImpl, EmbeddingRequest, EmbeddingResponse, Result,
+        DeciderModel, DeciderProviderImpl, DecisionRequest, DecisionResponse, EmbeddingModel,
+        EmbeddingProviderImpl, EmbeddingRequest, EmbeddingResponse, Result,
         error as provider_error,
     },
 };
 
 pub use crate::protocol::tract::Pooling;
+use decision::PreparedDecision;
 pub use error::TractError;
 use model::Prepared;
 use worker::{CancelOnDrop, Worker};
@@ -90,6 +94,19 @@ pub struct TractModelConfig {
     pub normalize: bool,
 }
 
+/// Artifacts of one decision model: a directory holding `readout.json` and
+/// `model.onnx` (or `model.nnef.tgz`), plus the tokenizer it names.
+#[derive(Debug, Clone, PartialEq, Eq, Builder, Serialize, Deserialize)]
+#[builder(on(_, into))]
+#[serde(rename_all = "snake_case")]
+pub struct TractDecisionModelConfig {
+    /// Decision artifact directory; relative paths resolve against
+    /// `TractConfig::models_dir`.
+    pub artifact: PathBuf,
+    /// Hugging Face `tokenizer.json` the sidecar's labels resolve with.
+    pub tokenizer: PathBuf,
+}
+
 /// Serializable provider policy; artifacts load on first use.
 #[derive(crate::StructWithCustomDefault!, PartialEq, Eq, Builder, Serialize, Deserialize)]
 #[builder(on(_, into))]
@@ -103,6 +120,9 @@ pub struct TractConfig {
     /// Model entries keyed by embedding model ID.
     #[builder(default)]
     pub models: BTreeMap<String, TractModelConfig>,
+    /// Artifact entries keyed by decision model ID.
+    #[builder(default)]
+    pub decision_models: BTreeMap<String, TractDecisionModelConfig>,
 }
 
 impl Default for TractConfig {
@@ -111,13 +131,14 @@ impl Default for TractConfig {
     }
 }
 
-/// In-process embedding provider; one worker thread starts on first use and
-/// serves one job at a time.
+/// In-process embedding and decision provider; one worker thread starts on
+/// first use and serves one job at a time.
 #[derive(Debug)]
 pub struct Tract {
     config: TractConfig,
     worker: Mutex<Option<Worker>>,
     prepared: Mutex<HashMap<String, Arc<Prepared>>>,
+    decisions: Mutex<HashMap<String, Arc<PreparedDecision>>>,
 }
 
 impl Tract {
@@ -128,6 +149,7 @@ impl Tract {
             config,
             worker: Mutex::new(None),
             prepared: Mutex::new(HashMap::new()),
+            decisions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -180,6 +202,54 @@ impl Tract {
             })
             .await
     }
+
+    async fn prepare_decision(
+        &self,
+        model: &str,
+        entry: &TractDecisionModelConfig,
+    ) -> Result<Arc<PreparedDecision>> {
+        if let Some(prepared) = self
+            .decisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(model)
+        {
+            return Ok(Arc::clone(prepared));
+        }
+        let entry = entry.clone();
+        let models_dir = self.config.models_dir.clone();
+        let model_id = model.to_owned();
+        let prepared = self
+            .worker()?
+            .submit(CancelOnDrop::new(), move |engine| {
+                decision::load(&model_id, &entry, models_dir.as_deref(), engine.runtime()?)
+            })
+            .await?;
+        let mut decisions = self
+            .decisions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(Arc::clone(
+            decisions
+                .entry(model.to_owned())
+                .or_insert_with(|| Arc::new(prepared)),
+        ))
+    }
+
+    async fn forward(
+        &self,
+        prepared: &Arc<PreparedDecision>,
+        model: &str,
+        prompts: CompiledPrompts,
+    ) -> Result<ForwardOutputs> {
+        let prepared = Arc::clone(prepared);
+        let model_id = model.to_owned();
+        self.worker()?
+            .submit(CancelOnDrop::new(), move |_engine| {
+                decision::run(&prepared, &model_id, prompts)
+            })
+            .await
+    }
 }
 
 #[async_trait]
@@ -209,6 +279,44 @@ impl EmbeddingProviderImpl for Tract {
         let batch = prepared.protocol.request(model, request)?;
         let output = self.encode(&prepared, &model.id, batch).await?;
         Ok(prepared.protocol.assemble(output, model, request).await?)
+    }
+
+    async fn refresh_auth(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn reload_auth(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl DeciderProviderImpl for Tract {
+    fn name(&self) -> &'static str {
+        "tract"
+    }
+
+    async fn decide(
+        &self,
+        model: &DeciderModel,
+        request: &DecisionRequest,
+    ) -> Result<DecisionResponse> {
+        ensure!(
+            model.provider == DeciderProviderImpl::name(self),
+            provider_error::ModelProviderMismatchSnafu {
+                expected: DeciderProviderImpl::name(self),
+                actual: &model.provider,
+            }
+        );
+        let entry = self
+            .config
+            .decision_models
+            .get(&model.id)
+            .context(error::UnknownModelSnafu { model: &model.id })?;
+        let prepared = self.prepare_decision(&model.id, entry).await?;
+        let prompts = prepared.protocol.request(model, request)?;
+        let outputs = self.forward(&prepared, &model.id, prompts).await?;
+        Ok(prepared.protocol.assemble(outputs, request).await?)
     }
 
     async fn refresh_auth(&self) -> Result<()> {

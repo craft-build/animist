@@ -128,4 +128,88 @@ pub enum TractProtocolError {
         actual: usize,
         backtrace: snafu::Backtrace,
     },
+    #[snafu(display("Invalid readout metadata: {source}"))]
+    ReadoutMetadata { source: serde_json::Error },
+    #[snafu(display("Readout field {field} is non-finite or out of range"))]
+    InvalidReadout {
+        field: &'static str,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display(
+        "{family} artifact declares format {format_id}, which Animist does not implement"
+    ))]
+    UnsupportedFormat {
+        family: &'static str,
+        format_id: String,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Label {label} is not a single token in the tokenizer"))]
+    LabelToken {
+        label: String,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display(
+        "The tokenizer does not give the single-token answer codes the sidecar lists"
+    ))]
+    AnswerCodes { backtrace: snafu::Backtrace },
+    #[snafu(display(
+        "Question {question} has {count} options or levels, more than the {max} this model reads"
+    ))]
+    TooManyOptions {
+        question: String,
+        count: usize,
+        max: usize,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display(
+        "Question {question} has {count} score levels; this model reads {min} to {max}"
+    ))]
+    ScoreLevels {
+        question: String,
+        count: usize,
+        min: usize,
+        max: usize,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Score levels of question {question} must be distinct, non-empty text"))]
+    DuplicateLevels {
+        question: String,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display(
+        "Question {question}'s prompt is {tokens} tokens, more than the {max} this model reads"
+    ))]
+    PromptTooLong {
+        question: String,
+        tokens: usize,
+        max: usize,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("In-process decisions cannot read files"))]
+    FilesUnsupported { backtrace: snafu::Backtrace },
+    #[snafu(display("This model requires a state"))]
+    StateRequired { backtrace: snafu::Backtrace },
+    #[snafu(display("Question {question} requires non-empty instructions"))]
+    InstructionsRequired {
+        question: String,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Graph output {role} must be {expected}, got shape {actual:?}"))]
+    OutputShape {
+        role: &'static str,
+        expected: &'static str,
+        actual: Vec<usize>,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Graph output holds {actual} rows for {expected} prompts"))]
+    OutputRows {
+        expected: usize,
+        actual: usize,
+        backtrace: snafu::Backtrace,
+    },
+    #[snafu(display("Question {question} readout contains non-finite scores"))]
+    NonFiniteScores {
+        question: String,
+        backtrace: snafu::Backtrace,
+    },
 }

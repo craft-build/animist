@@ -3471,6 +3471,7 @@ dependencies = [
  "anyhow",
  "boow",
  "erased-serde",
+ "flate2",
  "half",
  "serde_json",
  "tract-api",
@@ -3667,6 +3668,7 @@ checksum = "fdec7117f248d8243fecba656c3f6b60283c9012eb932d1fcc40e009789cad89"
 dependencies = [
  "byteorder",
  "erased-serde",
+ "flate2",
  "log",
  "nom 8.0.0",
  "nom-language",

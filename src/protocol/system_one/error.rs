@@ -4,7 +4,7 @@ use snafu::Snafu;
 
 /// Failures raised by the System One decision adapter.
 #[derive(Debug, Snafu)]
-#[snafu(visibility(pub(super)))]
+#[snafu(visibility(pub(in crate::protocol)))]
 pub enum SystemOneError {
     #[snafu(display("System One request has no questions"))]
     EmptyQuestions { backtrace: snafu::Backtrace },

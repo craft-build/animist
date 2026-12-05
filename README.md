@@ -25,8 +25,9 @@ tools and policy through typed implementations and ordered agent layers.
   vector dimensions.
 - **Typed decisions** through `DeciderProvider`, with llama.cpp System One support
   for choice, score, and yes/no probability questions.
-- **In-process embeddings** through `provider::tract::Tract` behind the `tract`
-  feature: local ONNX text encoders on CPU, or Metal with `tract-metal`, with no
+- **In-process embeddings and decisions** through `provider::tract::Tract` behind
+  the `tract` feature: local ONNX text encoders and System One decision models
+  on CPU, or Metal with `tract-metal`, with no
   server, credentials, or network access.
 - **Reusable protocol adapters** for OpenAI Responses, OpenAI Chat Completions,
   and Anthropic Messages.
@@ -46,7 +47,7 @@ tools and policy through typed implementations and ordered agent layers.
 | Synthetic | OpenAI Chat Completions, Embeddings | [Synthetic](docs/synthetic.md) |
 | Z.AI Coding Plan | OpenAI Chat Completions | [Z.AI Coding Plan](docs/zai-coding-plan.md) |
 | Amazon Bedrock | Native Anthropic/OpenAI adapters, Converse, Titan/Cohere embeddings; requires `bedrock` | [Amazon Bedrock](docs/bedrock.md) |
-| tract (in-process) | Embeddings from local ONNX exports; requires `tract` | [tract](docs/tract.md) |
+| tract (in-process) | Embeddings and System One decisions from local ONNX exports; requires `tract` | [tract](docs/tract.md) |
 
 Provider support does not imply identical capabilities across models or endpoints.
 
@@ -57,7 +58,7 @@ Use a Rust toolchain that supports edition 2024. To depend on this crate.
 There are no default Cargo features. Enable `features = ["bedrock"]` on the
 Animist dependency to include the AWS provider and its dependencies, and
 `features = ["tract"]` (plus `tract-metal` on Apple targets) for in-process
-ONNX embeddings.
+ONNX embeddings and decisions.
 
 ### Stream a response
 
@@ -163,6 +164,7 @@ cargo run --example synthetic -- --help
 cargo run --example zai-coding-plan -- --help
 cargo run --features bedrock --example bedrock -- --help
 cargo run --features tract --example tract -- --help
+cargo run --features tract --example tract_decide -- --help
 ```
 
 Help requires no credentials or network access. Inference runs require provider
@@ -173,7 +175,7 @@ endpoints.
 See [providers and protocols](docs/providers-and-protocols.md) for the architecture,
 responsibility boundaries, and implementation guidance.
 See [decision models](docs/deciders.md) for the non-streaming typed decision API.
-See [tract](docs/tract.md) for in-process ONNX embeddings without a server.
+See [tract](docs/tract.md) for in-process ONNX embeddings and decisions without a server.
 
 ## Development
 

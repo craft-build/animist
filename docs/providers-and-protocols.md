@@ -12,16 +12,17 @@ and serves Titan and Cohere embeddings through the `InvokeModel` route.
 It optionally discovers foundation models and paginated inference profiles
 through signed control-plane GET requests.
 With the `tract` feature, `provider::tract::Tract` runs ONNX text encoders
-in-process through `protocol::tract::embeddings::Embeddings`, with no server
-or transport at all.
+in-process through `protocol::tract::embeddings::Embeddings` and exported
+decision models through `protocol::tract::system_one::SystemOne`, with no
+server or transport at all.
 See [OpenAI usage](openai.md), [Anthropic usage](anthropic.md),
 [Synthetic usage](synthetic.md), and [Z.AI Coding Plan usage](zai-coding-plan.md).
 See [Amazon Bedrock usage](bedrock.md) for AWS routing and authentication.
 See [Ollama usage](ollama.md) for local inference and compatibility policy.
 See [llama.cpp usage](llama-cpp.md) for single-model and router deployments.
 See [oMLX usage](omlx.md) for local inference and explicit thinking control.
-See [tract usage](tract.md) for in-process embeddings, runtime selection, and
-model artifacts.
+See [tract usage](tract.md) for in-process embeddings and decisions, runtime
+selection, and model artifacts.
 Other adapters below remain future work.
 The public `protocol::Protocol` async trait defines the shared adapter contract.
 
@@ -89,6 +90,16 @@ TypeSafe-compatible `/v1/systemone` endpoint on direct servers and routers.
 `protocol::DeciderProtocol` is the non-streaming adapter contract;
 `protocol::system_one::SystemOne` owns wire translation and answer validation.
 `SystemOneError` is transparently linked through `ProtocolError`.
+With the `tract` feature, `protocol::tract::system_one::SystemOne` implements
+the same contract for exported decision models: its request type is
+`CompiledPrompts` (token ids and marker positions per question, compiled by a
+per-family port of the model's reference prompt builder) and its response type
+is `ForwardOutputs` (the raw graph outputs of each forward pass). Checkpoint
+data, temperatures, and limits come from the artifact's `readout.json`
+(`protocol::tract::Readout`), keyed by a `format_id` that pins the layout;
+`assemble` runs the family readout and then the shared System One answer
+validation. `TractProtocolError` is transparently linked through
+`ProtocolError`.
 
 Applications retain named answers, model probabilities, confidence, score
 legends, and usage. They own thresholds and action execution. Models are selected

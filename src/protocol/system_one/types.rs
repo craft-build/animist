@@ -21,7 +21,7 @@ pub(super) struct Request<'a> {
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum Question<'a> {
+pub(in crate::protocol) enum Question<'a> {
     Choice {
         instructions: &'a Value,
         criteria: &'a BTreeMap<String, Option<Value>>,
@@ -38,7 +38,7 @@ pub(super) enum Question<'a> {
 }
 
 #[derive(Serialize)]
-pub(super) struct NoulCriteria<'a> {
+pub(in crate::protocol) struct NoulCriteria<'a> {
     #[serde(rename = "true", skip_serializing_if = "Option::is_none")]
     when_true: Option<&'a Value>,
     #[serde(rename = "false", skip_serializing_if = "Option::is_none")]
@@ -46,7 +46,27 @@ pub(super) struct NoulCriteria<'a> {
 }
 
 impl<'a> Question<'a> {
-    pub(super) fn translate(
+    pub(in crate::protocol) fn instructions(&self) -> &'a Value {
+        match self {
+            Self::Choice { instructions, .. }
+            | Self::Score { instructions, .. }
+            | Self::Noul { instructions, .. } => instructions,
+        }
+    }
+
+    /// Noul criteria as `[when_false, when_true]`; `None` for the other
+    /// question types. Families that list false first index it directly;
+    /// openjev swaps the pair for its `[yes, no]` options.
+    pub(in crate::protocol) fn boolean_criteria(&self) -> Option<[Option<&'a Value>; 2]> {
+        match self {
+            Self::Noul { criteria, .. } => criteria
+                .as_ref()
+                .map(|criteria| [criteria.when_false, criteria.when_true]),
+            _ => None,
+        }
+    }
+
+    pub(in crate::protocol) fn translate(
         id: &str,
         question: &'a DecisionQuestion,
     ) -> Result<Self, SystemOneError> {
@@ -127,7 +147,7 @@ pub(super) struct Usage {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum Answer {
+pub(in crate::protocol) enum Answer {
     Choice {
         choice: String,
         probabilities: BTreeMap<String, f64>,
@@ -167,7 +187,7 @@ where
 }
 
 impl Answer {
-    pub(super) fn validate(
+    pub(in crate::protocol) fn validate(
         &self,
         id: &str,
         question: &DecisionQuestion,
