@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/craft-build/animist/compare/v0.9.0...v0.10.0) - 2026-12-05
+
+### Added
+
+- *(provider)* [**breaking**] add in-process tract decisions behind the tract feature
+
+### Fixed
+
+- *(bedrock)* scale the Converse test server budget with the body size
+
 ## [0.9.0](https://github.com/craft-build/animist/compare/v0.8.3...v0.9.0) - 2026-12-03
 
 ### Added
