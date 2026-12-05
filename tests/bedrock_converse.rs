@@ -56,8 +56,10 @@ fn message(role: Role, content: Vec<ContentBlock>) -> Message {
 async fn response(body: Vec<u8>, stalled: bool) -> (reqwest::Response, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    let mebibytes = u32::try_from(body.len() / (1024 * 1024)).unwrap();
+    let budget = Duration::from_secs(5) + Duration::from_millis(100) * mebibytes;
     let task = tokio::spawn(async move {
-        timeout(Duration::from_secs(5), async {
+        timeout(budget, async {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buffer = [0_u8; 4096];
             assert_ne!(socket.read(&mut buffer).await.unwrap(), 0);
