@@ -45,13 +45,16 @@ windows return a typed decoding error.
 
 When the listing is nonempty, discovery also queries the oMLX extension
 `GET /v1/models/status` and matches each listed ID against status entries by
-`id` and `model_alias`. A matched entry's `reasoning_efforts` replaces catalog
-thinking metadata: `"off"` and recognized efforts (`"on"`, `"auto"`,
-`"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`) advertise
-thinking support, and the recognized levels become the accepted efforts.
-Configure levels through oMLX per-model settings and exposed profiles to
-advertise them here. `required` thinking is never inferred from the levels
-shape.
+`id` and `model_alias`. A matched entry's `reasoning_levels` — the chat
+reasoning stops oMLX 0.8 and later report, such as `["off", "low", "high",
+"xhigh"]`, `["off", "on"]`, or `[]` — replaces catalog thinking metadata:
+`"off"` and recognized efforts (`"on"`, `"auto"`, `"minimal"`, `"low"`,
+`"medium"`, `"high"`, `"xhigh"`, `"max"`) advertise thinking support, and the
+recognized efforts become the accepted efforts. An empty list clears thinking
+support. Servers before 0.8 omit `reasoning_levels`; there the
+template-detected `reasoning_efforts` is read instead. Configure levels
+through oMLX per-model settings and exposed profiles to advertise them here.
+`required` thinking is never inferred from the levels shape.
 
 The status query is best-effort: servers or proxies without the endpoint, and
 malformed payloads, leave catalog or default metadata untouched and never fail

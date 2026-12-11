@@ -48,9 +48,9 @@ serde_json = "1.0"
 snafu = { version = "0.9", features = ["backtrace"] }
 tokio = { version = "1", features = ["full"] }
 # Facade crate with the stable API; Metal and CUDA stay opt-in.
-tract = { version = "0.23.11", default-features = false, features = ["onnx", "transformers", "flate2"], optional = true }
+tract = { version = "0.23", default-features = false, features = ["onnx", "transformers", "flate2"], optional = true }
 # Default features pull `indicatif` and the C++ `esaxx` fast path; only `onig` is needed.
-tokenizers = { version = "0.23.2", default-features = false, features = ["onig"], optional = true }
+tokenizers = { version = "0.23", default-features = false, features = ["onig"], optional = true }
 tracing = "0.1"
 url = { version = "2", optional = true }
 

@@ -7,8 +7,8 @@ use animist::{
     history::{ContentBlock, Message, MessageKind, Role},
     protocol::{ProtocolError, openai::OpenAIProtocolError},
     provider::{
-        Effort, Model, ModelInfo, Provider, ProviderError, ProviderEvent, RequestOptions,
-        StopReason, ThinkingConfig, ThinkingSupport, Tool,
+        Effort, Model, ModelInfo, Provider, ProviderError, ProviderEvent, RequestOptions, Result,
+        StopReason, StreamResponse, ThinkingConfig, ThinkingSupport, Tool,
         omlx::{Omlx, OmlxConfig},
     },
 };
@@ -94,6 +94,27 @@ fn provider(url: String) -> Provider {
             .unwrap()
             .with_client(reqwest::Client::new()),
     )
+}
+
+async fn stream_thinking(
+    provider: &Provider,
+    model: &Model,
+    thinking: ThinkingConfig,
+) -> Result<StreamResponse> {
+    let (tx, _rx) = flume::unbounded();
+    provider
+        .stream_message(
+            model,
+            &[],
+            "",
+            &[],
+            &tx,
+            RequestOptions::builder()
+                .thinking(thinking)
+                .fast(false)
+                .build(),
+        )
+        .await
 }
 
 #[test]
@@ -325,18 +346,20 @@ async fn discovery_keeps_profile_ids_and_prefers_server_context_windows() {
 }
 
 #[tokio::test]
-async fn discovery_enriches_reasoning_efforts_from_server_status() {
-    let models = r#"{"data":[{"id":"local-model:thinking","max_model_len":32768},{"id":"alias-model"},{"id":"plain"},{"id":"unmatched"}]}"#;
+async fn discovery_reads_thinking_levels_from_server_status() {
+    let models = r#"{"data":[{"id":"local-model:thinking","max_model_len":32768},{"id":"alias-model"},{"id":"qwen4"},{"id":"plain"},{"id":"legacy"},{"id":"unmatched"}]}"#;
     let status = r#"{"models":[
-        {"id":"physical-model","model_alias":"alias-model","reasoning_efforts":["off","low","high"]},
-        {"id":"local-model:thinking","reasoning_efforts":["on"]},
-        {"id":"plain","reasoning_efforts":[]}
+        {"id":"physical-model","model_alias":"alias-model","thinking_default":true,"reasoning_efforts":["low","medium","high"],"reasoning_levels":["off","low","high"]},
+        {"id":"local-model:thinking","thinking_default":true,"reasoning_efforts":null,"reasoning_levels":["off","on"]},
+        {"id":"qwen4","thinking_default":null,"reasoning_efforts":null,"reasoning_levels":["off","low","high","xhigh"]},
+        {"id":"plain","thinking_default":null,"reasoning_efforts":null,"reasoning_levels":[]},
+        {"id":"legacy","thinking_default":true,"reasoning_efforts":["low","high"]}
     ]}"#;
     let (url, task) = server_responses(vec![(200, models), (200, status)]).await;
     let mut info = model().info;
     info.features.thinking.efforts = vec![Effort::Low];
     let mut catalog = ProviderCatalog::default();
-    for id in ["plain", "unmatched"] {
+    for id in ["plain", "legacy", "unmatched"] {
         catalog.models.insert(
             id.into(),
             CatalogModel::builder()
@@ -350,7 +373,7 @@ async fn discovery_enriches_reasoning_efforts_from_server_status() {
         Omlx::new(OmlxConfig::builder().base_url(url).catalog(catalog).build()).unwrap(),
     );
     let discovered = provider.list_models().await.unwrap();
-    assert_eq!(discovered.len(), 4);
+    assert_eq!(discovered.len(), 6);
     assert_eq!(discovered[0].ids, ["local-model:thinking"]);
     assert!(discovered[0].features.thinking.supported);
     assert_eq!(discovered[0].features.thinking.efforts, [Effort::Adaptive]);
@@ -360,17 +383,97 @@ async fn discovery_enriches_reasoning_efforts_from_server_status() {
         discovered[1].features.thinking.efforts,
         [Effort::Low, Effort::High]
     );
-    assert_eq!(discovered[2].ids, ["plain"]);
-    assert!(!discovered[2].features.thinking.supported);
+    assert_eq!(discovered[2].ids, ["qwen4"]);
+    assert!(discovered[2].features.thinking.supported);
     assert_eq!(
         discovered[2].features.thinking.efforts,
+        [Effort::Low, Effort::High, Effort::XHigh]
+    );
+    assert_eq!(discovered[3].ids, ["plain"]);
+    assert!(!discovered[3].features.thinking.supported);
+    assert_eq!(
+        discovered[3].features.thinking.efforts,
         Vec::<Effort>::new()
     );
-    assert!(discovered[3].features.thinking.supported);
-    assert_eq!(discovered[3].features.thinking.efforts, [Effort::Low]);
+    assert_eq!(discovered[4].ids, ["legacy"]);
+    assert!(discovered[4].features.thinking.supported);
+    assert_eq!(
+        discovered[4].features.thinking.efforts,
+        [Effort::Low, Effort::High]
+    );
+    assert!(discovered[5].features.thinking.supported);
+    assert_eq!(discovered[5].features.thinking.efforts, [Effort::Low]);
     let requests = task.await.unwrap();
     assert!(requests[1].0.starts_with("get /prefix/v1/models/status "));
     assert!(requests[1].1.is_none());
+}
+
+#[tokio::test]
+async fn discovered_levels_gate_and_shape_thinking_requests() {
+    let models = r#"{"data":[{"id":"qwen4"},{"id":"toggle"},{"id":"legacy"}]}"#;
+    let status = r#"{"models":[
+        {"id":"qwen4","reasoning_efforts":null,"reasoning_levels":["off","low","high","xhigh"]},
+        {"id":"toggle","thinking_default":true,"reasoning_efforts":null,"reasoning_levels":["off","on"]},
+        {"id":"legacy","thinking_default":true,"reasoning_efforts":["low","high"]}
+    ]}"#;
+    let (url, task) = server_responses(vec![
+        (200, models),
+        (200, status),
+        (200, TEXT),
+        (200, TEXT),
+        (200, TEXT),
+    ])
+    .await;
+    let provider = provider(url);
+    let discovered = provider.list_models().await.unwrap();
+    let bound = |info: &ModelInfo| {
+        Model::builder()
+            .provider(provider.clone())
+            .id(info.ids[0].clone())
+            .info(info.clone())
+            .build()
+    };
+    let (qwen4, toggle, legacy) = (
+        bound(&discovered[0]),
+        bound(&discovered[1]),
+        bound(&discovered[2]),
+    );
+    stream_thinking(&provider, &qwen4, ThinkingConfig::Effort(Effort::XHigh))
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream_thinking(&provider, &qwen4, ThinkingConfig::Effort(Effort::Medium))
+            .await
+            .unwrap_err(),
+        ProviderError::UnsupportedReasoningEffort { .. }
+    ));
+    stream_thinking(&provider, &toggle, ThinkingConfig::Budget(2048))
+        .await
+        .unwrap();
+    assert!(matches!(
+        stream_thinking(&provider, &toggle, ThinkingConfig::Effort(Effort::Low))
+            .await
+            .unwrap_err(),
+        ProviderError::UnsupportedReasoningEffort { .. }
+    ));
+    stream_thinking(&provider, &legacy, ThinkingConfig::Effort(Effort::High))
+        .await
+        .unwrap();
+    let requests = task.await.unwrap();
+    let qwen4 = requests[2].1.as_ref().unwrap();
+    assert_eq!(qwen4["model"], "qwen4");
+    assert_eq!(qwen4["reasoning_effort"], "xhigh");
+    assert_eq!(qwen4["enable_thinking"], true);
+    assert!(qwen4.get("thinking_budget").is_none());
+    let toggle = requests[3].1.as_ref().unwrap();
+    assert_eq!(toggle["model"], "toggle");
+    assert_eq!(toggle["enable_thinking"], true);
+    assert_eq!(toggle["thinking_budget"], 2048);
+    assert!(toggle.get("reasoning_effort").is_none());
+    let legacy = requests[4].1.as_ref().unwrap();
+    assert_eq!(legacy["reasoning_effort"], "high");
+    assert_eq!(legacy["enable_thinking"], true);
+    assert!(legacy.get("thinking_budget").is_none());
 }
 
 #[tokio::test]

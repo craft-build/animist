@@ -319,16 +319,22 @@ struct SourceStatusModel {
     id: String,
     #[serde(default)]
     model_alias: Option<String>,
-    /// Accepted chat reasoning efforts, e.g. `["low", "medium", "xhigh"]`.
+    /// Chat reasoning stops reported by oMLX 0.8+, e.g. `["off", "low", "xhigh"]`.
+    #[serde(default)]
+    reasoning_levels: Option<Vec<String>>,
+    /// Template-detected efforts; the only report on servers before 0.8.
     #[serde(default)]
     reasoning_efforts: Option<Vec<String>>,
 }
 
 impl SourceStatusModel {
-    /// Maps reported reasoning efforts onto catalog thinking metadata; an
-    /// absent field keeps catalog metadata instead of clearing it.
+    /// Maps reported reasoning levels onto catalog thinking metadata; an
+    /// absent report keeps catalog metadata instead of clearing it.
     fn reported_thinking(&self) -> Option<Thinking> {
-        let levels = self.reasoning_efforts.as_ref()?;
+        let levels = self
+            .reasoning_levels
+            .as_ref()
+            .or(self.reasoning_efforts.as_ref())?;
         let mut supported = false;
         let mut efforts = Vec::new();
         for level in levels {
