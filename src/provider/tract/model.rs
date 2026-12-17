@@ -142,10 +142,9 @@ pub(crate) fn load(
         .and_then(NonZeroU32::new);
     let output = select_output(&typed, model, &onnx_path)?;
     let tokenizer_path = resolve(&entry.tokenizer, models_dir);
-    let tokenizer =
-        tokenizers::Tokenizer::from_file(&tokenizer_path).context(error::LoadTokenizerSnafu {
-            path: tokenizer_path,
-        })?;
+    let tokenizer = tokenizers::from_file(&tokenizer_path).context(error::LoadTokenizerSnafu {
+        path: tokenizer_path,
+    })?;
     let max_sequence_length = fixed_sequence.map_or(entry.max_sequence_length, |fixed| {
         fixed.min(entry.max_sequence_length)
     });

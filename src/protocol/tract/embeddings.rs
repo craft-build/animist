@@ -5,7 +5,7 @@ use std::{fmt, num::NonZeroU32};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use snafu::{ResultExt, ensure};
-use tokenizers::{Encoding, PaddingStrategy, PostProcessor, Tokenizer, TruncationParams};
+use tokenizers::{EncodeOptions, Encoding, PaddingStrategy, Tokenizer, TruncationParams};
 use tract::prelude::*;
 
 use crate::{
@@ -60,10 +60,11 @@ pub struct EncoderOutput {
 /// Tokenizes, pads, and pools the inputs of one ONNX encoder.
 pub struct Embeddings {
     tokenizer: Tokenizer,
+    options: EncodeOptions,
     pooling: Pooling,
     normalize: bool,
     pad_id: u32,
-    pad_type_id: u32,
+    pad_type_id: u8,
     max_sequence_length: NonZeroU32,
     pad_to: Option<usize>,
 }
@@ -91,20 +92,16 @@ impl Embeddings {
         max_sequence_length: NonZeroU32,
         pad_to: Option<NonZeroU32>,
     ) -> Result<Self> {
-        let mut tokenizer = tokenizer;
         let mut padding = tokenizer.get_padding().cloned().unwrap_or_default();
         let (pad_id, pad_type_id) = (padding.pad_id, padding.pad_type_id);
         padding.strategy = PaddingStrategy::BatchLongest;
-        tokenizer.with_padding(Some(padding));
         let max_sequence_length = pad_to.map_or(max_sequence_length, |pad_to| {
             pad_to.min(max_sequence_length)
         });
         #[expect(clippy::as_conversions, reason = "u32 lengths fit usize")]
         let max_length = max_sequence_length.get() as usize;
-        // `with_truncation` underflows once special tokens fill the whole limit.
-        let special_tokens = tokenizer
-            .get_post_processor()
-            .map_or(0, |processor| processor.added_tokens(false));
+        // A limit the special tokens fill keeps the specials and overruns the limit.
+        let special_tokens = tokenizer.get_post_processor().single().n_special();
         ensure!(
             max_length > special_tokens,
             error::SequenceLengthTooShortSnafu {
@@ -112,17 +109,14 @@ impl Embeddings {
                 special_tokens,
             }
         );
-        let truncation = TruncationParams {
-            max_length,
-            ..TruncationParams::default()
-        };
-        tokenizer
-            .with_truncation(Some(truncation))
-            .context(error::ConfigureTokenizerSnafu)?;
+        let options = EncodeOptions::default()
+            .with_padding(padding)
+            .with_truncation(TruncationParams::new(max_length));
         #[expect(clippy::as_conversions, reason = "u32 lengths fit usize")]
         let pad_to = pad_to.map(|pad_to| pad_to.get() as usize);
         Ok(Self {
             tokenizer,
+            options,
             pooling,
             normalize,
             pad_id,
@@ -150,10 +144,11 @@ impl EmbeddingProtocol for Embeddings {
             }
             .fail()?;
         }
-        let inputs = request.input.iter().map(String::as_str).collect();
+        let inputs = request.input.iter().map(String::as_str).collect::<Vec<_>>();
         let encodings = self
             .tokenizer
-            .encode_batch(inputs, true)
+            .encode(inputs, &self.options)
+            .wait()
             .context(error::TokenizeSnafu)?;
         let widest = encodings.iter().map(Encoding::len).max().unwrap_or(0);
         // One column at least, so inputs that tokenize to nothing fail per row
@@ -166,15 +161,19 @@ impl EmbeddingProtocol for Embeddings {
             token_type_ids: Vec::with_capacity(encodings.len() * sequence_length),
         };
         for encoding in &encodings {
+            let ids = encoding.ids();
+            let mask = encoding.attention_mask();
+            let type_ids = encoding.type_ids();
             for position in 0..sequence_length {
-                if let (Some(id), Some(mask), Some(kind)) = (
-                    encoding.get_ids().get(position),
-                    encoding.get_attention_mask().get(position),
-                    encoding.get_type_ids().get(position),
-                ) {
+                if let Some(id) = ids.get(position) {
                     batch.input_ids.push(i64::from(*id));
-                    batch.attention_mask.push(i64::from(*mask));
-                    batch.token_type_ids.push(i64::from(*kind));
+                    // An absent mask or type-id buffer means all ones or all zeros.
+                    batch
+                        .attention_mask
+                        .push(i64::from(mask.map_or(1, |mask| mask[position])));
+                    batch
+                        .token_type_ids
+                        .push(i64::from(type_ids.map_or(0, |types| types[position])));
                 } else {
                     batch.input_ids.push(i64::from(self.pad_id));
                     batch.attention_mask.push(0);

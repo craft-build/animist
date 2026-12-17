@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, fmt};
 
 use async_trait::async_trait;
 use snafu::{OptionExt, ResultExt, ensure};
-use tokenizers::Tokenizer;
+use tokenizers::{EncodeOptions, Tokenizer};
 use tract::prelude::*;
 
 use crate::protocol::{
@@ -143,14 +143,9 @@ impl fmt::Debug for SystemOne {
 }
 
 impl SystemOne {
-    /// Resolves label tokens with `tokenizer`, validates the sidecar, and
-    /// turns padding and truncation off so prompts compile exactly.
+    /// Resolves label tokens with `tokenizer`, validates the sidecar, and compiles
+    /// prompts exactly: no special tokens, padding, or truncation.
     pub fn new(tokenizer: Tokenizer, readout: Readout) -> Result<Self> {
-        let mut tokenizer = tokenizer;
-        tokenizer.with_padding(None);
-        tokenizer
-            .with_truncation(None)
-            .context(error::ConfigureTokenizerSnafu)?;
         let family = match readout {
             Readout::OpenJev(readout) => {
                 Family::OpenJev(openjev::OpenJev::new(&tokenizer, readout)?)
@@ -260,11 +255,7 @@ impl DeciderProtocol for SystemOne {
 
 /// The single token `tokenizer` gives `label`, or `LabelToken`.
 pub(super) fn single_token(tokenizer: &Tokenizer, label: &str) -> Result<u32> {
-    let ids = tokenizer
-        .encode(label, false)
-        .context(error::TokenizeSnafu)?
-        .get_ids()
-        .to_vec();
+    let ids = encode_ids(tokenizer, label)?;
     match ids.as_slice() {
         [id] => Ok(*id),
         _ => Err(error::LabelTokenSnafu {
@@ -290,8 +281,12 @@ pub(super) fn encode(tokenizer: &Tokenizer, text: &str) -> Result<Vec<i64>> {
 
 /// Token ids of `text` with no special tokens added, as the tokenizer reports them.
 pub(super) fn encode_ids(tokenizer: &Tokenizer, text: &str) -> Result<Vec<u32>> {
-    let encoding = tokenizer
-        .encode(text, false)
+    let mut tokens = Vec::new();
+    let options = EncodeOptions::no_specials()
+        .without_padding()
+        .without_truncation();
+    tokenizer
+        .encode_into(text, &options, &mut tokens)
         .context(error::TokenizeSnafu)?;
-    Ok(encoding.get_ids().to_vec())
+    Ok(tokens.into_iter().map(u32::from).collect())
 }

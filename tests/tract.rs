@@ -470,8 +470,8 @@ mod decisions {
         protocol::{
             DeciderProtocol, ProtocolError,
             tract::{
-                ForwardOutputs, Pooling, Readout, SystemOne, TractProtocolError,
-                tokenizers::Tokenizer, tract::Tensor, tract::prelude::*,
+                ForwardOutputs, Pooling, Readout, SystemOne, TractProtocolError, tokenizers,
+                tract::Tensor, tract::prelude::*,
             },
         },
         provider::{
@@ -539,7 +539,7 @@ mod decisions {
 
     fn adapter(readout: &Value, tokenizer: &Path) -> SystemOne {
         let readout = Readout::from_json(&readout.to_string().into_bytes()).unwrap();
-        SystemOne::new(Tokenizer::from_file(tokenizer).unwrap(), readout).unwrap()
+        SystemOne::new(tokenizers::from_file(tokenizer).unwrap(), readout).unwrap()
     }
 
     fn model(id: &str) -> DeciderModel {
@@ -978,7 +978,7 @@ mod decisions {
         other["format_id"] = json!("openjev-letter-readout-v2");
         assert!(matches!(
             Readout::from_json(&other.to_string().into_bytes())
-                .map(|readout| SystemOne::new(Tokenizer::from_file(&tokenizer).unwrap(), readout))
+                .map(|readout| SystemOne::new(tokenizers::from_file(&tokenizer).unwrap(), readout))
                 .unwrap()
                 .unwrap_err(),
             ProtocolError::Tract {
@@ -1001,7 +1001,7 @@ mod decisions {
         two_words["pad_token"] = json!("pad token");
         assert!(matches!(
             SystemOne::new(
-                Tokenizer::from_file(&tokenizer).unwrap(),
+                tokenizers::from_file(&tokenizer).unwrap(),
                 Readout::from_json(&two_words.to_string().into_bytes()).unwrap()
             ),
             Err(ProtocolError::Tract {
@@ -1374,7 +1374,7 @@ mod decisions {
         );
         assert!(matches!(
             SystemOne::new(
-                Tokenizer::from_file(&tokenizer).unwrap(),
+                tokenizers::from_file(&tokenizer).unwrap(),
                 Readout::from_json(&shifted.to_string().into_bytes()).unwrap()
             ),
             Err(ProtocolError::Tract {
@@ -1385,7 +1385,7 @@ mod decisions {
         cold["temperature"] = json!(0.0);
         assert!(matches!(
             SystemOne::new(
-                Tokenizer::from_file(&tokenizer).unwrap(),
+                tokenizers::from_file(&tokenizer).unwrap(),
                 Readout::from_json(&cold.to_string().into_bytes()).unwrap()
             ),
             Err(ProtocolError::Tract {
@@ -1862,7 +1862,7 @@ mod decisions {
             decision_tokenizer(&dir, &texts.iter().map(String::as_str).collect::<Vec<_>>());
         write_readout(dir.path(), &laya_readout());
         let readout = Readout::from_json(&laya_readout().to_string().into_bytes()).unwrap();
-        let protocol = SystemOne::new(Tokenizer::from_file(&tokenizer).unwrap(), readout).unwrap();
+        let protocol = SystemOne::new(tokenizers::from_file(&tokenizer).unwrap(), readout).unwrap();
         let request = request(json!(state), questions(None));
         let prompts = protocol.request(&model("laya"), &request).unwrap();
         // Scores grow with the question type and the marker position, so the

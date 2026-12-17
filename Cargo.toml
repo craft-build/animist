@@ -49,8 +49,9 @@ snafu = { version = "0.9", features = ["backtrace"] }
 tokio = { version = "1", features = ["full"] }
 # Facade crate with the stable API; Metal and CUDA stay opt-in.
 tract = { version = "0.23", default-features = false, features = ["onnx", "transformers", "flate2"], optional = true }
-# Default features pull `indicatif` and the C++ `esaxx` fast path; only `onig` is needed.
-tokenizers = { version = "0.23", default-features = false, features = ["onig"], optional = true }
+# Defaults load every model kind and upgrade legacy `1.0` `tokenizer.json` files, with no
+# `indicatif` or C++ `esaxx`; `regex` adds `fancy-regex` for `Split`/`Replace` patterns.
+tokenizers = { version = "1", features = ["regex"], optional = true }
 tracing = "0.1"
 url = { version = "2", optional = true }
 

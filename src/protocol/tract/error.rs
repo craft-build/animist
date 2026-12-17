@@ -63,11 +63,6 @@ impl std::error::Error for TokenizerError {
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
 pub enum TractProtocolError {
-    #[snafu(display("Failed to configure the tokenizer: {source}"))]
-    ConfigureTokenizer {
-        #[snafu(source(from(tokenizers::Error, TokenizerError::new)))]
-        source: TokenizerError,
-    },
     #[snafu(display(
         "Max sequence length {max_length} leaves no room after {special_tokens} special tokens"
     ))]

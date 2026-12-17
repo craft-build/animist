@@ -93,10 +93,9 @@ pub(crate) fn load(
     let readout = Readout::from_json(&json)?;
     let markers = readout.pads_right();
     let tokenizer_path = resolve(&entry.tokenizer, models_dir);
-    let tokenizer =
-        tokenizers::Tokenizer::from_file(&tokenizer_path).context(error::LoadTokenizerSnafu {
-            path: &tokenizer_path,
-        })?;
+    let tokenizer = tokenizers::from_file(&tokenizer_path).context(error::LoadTokenizerSnafu {
+        path: &tokenizer_path,
+    })?;
     let mut protocol = SystemOne::new(tokenizer, readout)?;
     let pad = protocol.pad_token();
     let graph_path = graph_file(&artifact)?;
